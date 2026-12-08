@@ -3,84 +3,96 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#111121" />
-    <meta name="description" content="在体素东京 V6 漫步霓虹街铺、神社镇守之森与隅田川步道，并与访客一起搭建城市。" />
-    <title>VOXEL TOKYO · 体素东京 V6</title>
+    <meta name="theme-color" content="#14121a" />
+    <meta name="description" content="在体素东京 V7 漫步霓虹街铺、神社镇守之森与隅田川步道，体验彩色体素光影与日式微缩摄影观景。" />
+    <title>VOXEL TOKYO · 体素东京 V7</title>
   </head>
   <body>
     <main id="scene" class="stage" aria-label="体素东京"></main>
-    <div class="screen-shade" aria-hidden="true"></div>
 
-    <div id="hud" class="hud" data-mode="orbit" data-time="night">
+    <div id="hud" class="hud" data-mode="orbit" data-time="night" data-quality="high">
       <header class="identity panel">
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true"></span>
+        <div class="brand-row">
+          <span class="hanko" aria-hidden="true">東</span>
           <div class="brand-info">
-            <h1>VOXEL <strong>TOKYO</strong> <span class="brand-zh">· 体素东京 V6</span></h1>
-            <div id="connection" class="connection" data-state="connecting" role="status">
-              <span class="connection-dot" aria-hidden="true"></span>
-              <span id="connection-label">正在连接</span>
+            <h1>VOXEL <strong>TOKYO</strong> <span class="brand-zh">体素東京 · V7</span></h1>
+            <div class="brand-meta">
+              <div id="connection" class="connection" data-state="connecting" role="status">
+                <span class="connection-dot" aria-hidden="true"></span>
+                <span id="connection-label">正在连接</span>
+              </div>
+              <span class="visitor-pill">访客 <strong id="online-count">0</strong></span>
+              <button id="telemetry-toggle" type="button" class="drawer-toggle" aria-expanded="false" aria-controls="telemetry-drawer" title="切换技术遥测 (`)">
+                遥测 <kbd>`</kbd>
+              </button>
             </div>
           </div>
         </div>
-        <dl class="telemetry">
-          <div><dt>在线访客</dt><dd id="online-count">0</dd></div>
+        <dl id="telemetry-drawer" class="telemetry" hidden>
           <div><dt>延迟 RTT</dt><dd id="ping-value">—</dd></div>
           <div><dt>帧率 FPS</dt><dd id="fps-value">—</dd></div>
           <div class="compression"><dt>RLE 压缩</dt><dd><span id="rle-ratio">—</span><small id="rle-size"></small></dd></div>
         </dl>
       </header>
 
-      <section class="atmosphere panel" aria-label="共享环境">
-        <div class="atmosphere-row">
+      <section class="top-dock panel" aria-label="环境与画质">
+        <div class="dock-row">
+          <div class="camera-modes segmented" role="group" aria-label="视角模式">
+            <button type="button" data-camera="orbit" aria-pressed="true">观景</button>
+            <button type="button" data-camera="explore" aria-pressed="false">漫步 <kbd>V</kbd></button>
+          </div>
+          <button id="quality-toggle" type="button" class="quality-btn" aria-pressed="true" title="切换电影后期或流畅渲染">电影</button>
+        </div>
+
+        <div class="dock-row">
           <span class="setting-label" id="time-label">时段</span>
           <div class="segmented" role="group" aria-labelledby="time-label">
-            <button type="button" data-time="night" aria-pressed="true" title="霓虹之夜">霓虹夜</button>
-            <button type="button" data-time="dusk" aria-pressed="false" title="落日黄昏">黄昏</button>
-            <button type="button" data-time="day" aria-pressed="false" title="樱花晴日">晴日</button>
+            <button type="button" data-time="night" aria-pressed="true" title="霓虹之夜">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.6 10.7A5.2 5.2 0 0 1 5.3 4.4 5.5 5.5 0 1 0 13.6 11a5.3 5.3 0 0 1-2-.3Z"/></svg>
+              <span>霓虹夜</span>
+            </button>
+            <button type="button" data-time="dusk" aria-pressed="false" title="落日黄昏">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 11.5h12M4.5 11.5a3.5 3.5 0 0 1 7 0M8 4v2M4 6.5l1.2 1.2M12 6.5 10.8 7.7"/></svg>
+              <span>黄昏</span>
+            </button>
+            <button type="button" data-time="day" aria-pressed="false" title="樱花晴日">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9 11 5M5 11l-1.1 1.1"/></svg>
+              <span>晴日</span>
+            </button>
           </div>
         </div>
-        <div class="atmosphere-row">
+
+        <div class="dock-row">
           <span class="setting-label" id="weather-label">天气</span>
           <div class="segmented" role="group" aria-labelledby="weather-label">
-            <button type="button" data-weather="sakura" aria-pressed="true">樱花</button>
-            <button type="button" data-weather="rain" aria-pressed="false">雨夜</button>
-            <button type="button" data-weather="clear" aria-pressed="false">晴朗</button>
+            <button type="button" data-weather="sakura" aria-pressed="true">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5c1.5 1.8 1.5 3.8 0 5-1.5-1.2-1.5-3.2 0-5Zm0 6c1.5 1.2 1.5 3.2 0 5-1.5-1.8-1.5-3.8 0-5ZM2.5 8c1.8-1.5 3.8-1.5 5 0-1.2 1.5-3.2 1.5-5 0Zm6 0c1.2-1.5 3.2-1.5 5 0-1.8 1.5-3.8 1.5-5 0Z"/></svg>
+              <span>樱花</span>
+            </button>
+            <button type="button" data-weather="rain" aria-pressed="false">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 8.5a3 3 0 0 1 .4-5.9 3.7 3.7 0 0 1 7 .8 2.4 2.4 0 0 1 .2 4.7H4.2Zm1.3 2.5-1 2.5M8.3 11l-1 2.5M11.1 11l-1 2.5"/></svg>
+              <span>雨夜</span>
+            </button>
+            <button type="button" data-weather="clear" aria-pressed="false">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 9.2 6.8 13.5 8 9.2 9.2 8 13.5 6.8 9.2 2.5 8 6.8 6.8Z"/></svg>
+              <span>晴朗</span>
+            </button>
           </div>
         </div>
       </section>
 
-      <div class="left-controls">
-        <section class="camera-panel panel" aria-label="城市视角">
-          <div class="camera-modes segmented" role="group" aria-label="视角模式">
-            <button type="button" data-camera="orbit" aria-pressed="true">环绕观景</button>
-            <button type="button" data-camera="explore" aria-pressed="false">第一人称漫步 <kbd>V</kbd></button>
-          </div>
-          <div class="landmarks" role="group" aria-label="地标">
-            <button type="button" data-landmark="overview" aria-pressed="true">全景俯瞰</button>
-            <button type="button" data-landmark="shibuya" aria-pressed="false">涩谷路口</button>
-            <button type="button" data-landmark="tower" aria-pressed="false">东京塔</button>
-            <button type="button" data-landmark="asakusa" aria-pressed="false">浅草五重塔</button>
-            <button type="button" data-landmark="matsuri" aria-pressed="false">夏日祭典</button>
-            <button type="button" data-landmark="onsen" aria-pressed="false">温泉竹林</button>
-            <button type="button" data-landmark="hanamachi" aria-pressed="false">花见鸟居</button>
-            <button type="button" data-landmark="castle" aria-pressed="false">江户天守</button>
-            <button type="button" data-landmark="train" aria-pressed="false">新干线高架</button>
-            <button type="button" data-landmark="river" aria-pressed="false">隅田双桥</button>
-          </div>
-        </section>
-
-        <details id="chat" class="chat panel">
-          <summary><span>城市聊天</span><span id="chat-unread" class="unread" hidden></span><span class="chevron" aria-hidden="true"></span></summary>
-          <div class="chat-body">
-            <ol id="chat-log" class="chat-log" role="log" aria-label="聊天消息"></ol>
-            <form id="chat-form" class="chat-form">
-              <input id="chat-input" type="text" maxlength="240" autocomplete="off" placeholder="消息，或输入 / 查看命令" aria-label="聊天消息" />
-              <button type="submit">发送</button>
-            </form>
-          </div>
-        </details>
-      </div>
+      <nav class="landmark-strip panel" aria-label="城市地标胶片条">
+        <button type="button" data-landmark="overview" aria-pressed="true" title="Alt+1 · 全景俯瞰"><span class="kanji">全</span><span>全景</span></button>
+        <button type="button" data-landmark="shibuya" aria-pressed="false" title="Alt+2 · 涩谷路口"><span class="kanji">渋</span><span>涩谷</span></button>
+        <button type="button" data-landmark="tower" aria-pressed="false" title="Alt+3 · 东京塔"><span class="kanji">塔</span><span>东京塔</span></button>
+        <button type="button" data-landmark="asakusa" aria-pressed="false" title="Alt+4 · 浅草五重塔"><span class="kanji">浅</span><span>浅草</span></button>
+        <button type="button" data-landmark="matsuri" aria-pressed="false" title="Alt+5 · 夏日祭典"><span class="kanji">祭</span><span>祭典</span></button>
+        <button type="button" data-landmark="onsen" aria-pressed="false" title="Alt+6 · 温泉竹林"><span class="kanji">湯</span><span>温泉</span></button>
+        <button type="button" data-landmark="hanamachi" aria-pressed="false" title="Alt+7 · 花见鸟居"><span class="kanji">鳥</span><span>鸟居</span></button>
+        <button type="button" data-landmark="castle" aria-pressed="false" title="Alt+8 · 江户天守"><span class="kanji">城</span><span>天守</span></button>
+        <button type="button" data-landmark="train" aria-pressed="false" title="Alt+9 · 新干线高架"><span class="kanji">新</span><span>新干线</span></button>
+        <button type="button" data-landmark="river" aria-pressed="false" title="Alt+0 · 隅田双桥"><span class="kanji">川</span><span>隅田川</span></button>
+      </nav>
 
       <section class="build-rack" aria-label="建造方块快捷栏">
         <div id="active-block" class="active-block"></div>
@@ -88,15 +100,36 @@
       </section>
 
       <aside class="help" aria-label="控制提示">
-        <p class="orbit-help"><span>拖动旋转</span><span>滚轮缩放</span><span>右键平移</span></p>
+        <p class="orbit-help"><span>左键旋转 · 滚轮缩放</span><span>右键平移 · <kbd>Alt</kbd>+数字</span></p>
         <div class="explore-help">
           <p><span><kbd>WASD</kbd> 移动</span><span id="vertical-help"><kbd>Space</kbd> 跳跃</span><span><kbd>F</kbd> 飞行</span></p>
-          <p><span>左键破坏</span><span>右键放置</span><span><kbd>Esc</kbd> 释放鼠标</span></p>
+          <p><span>左键破坏</span><span>右键放置</span><span><kbd>Esc</kbd> 释放</span></p>
         </div>
       </aside>
 
+      <details id="chat" class="chat panel">
+        <summary><span>城市聊天</span><span id="chat-unread" class="unread" hidden></span><span class="chevron" aria-hidden="true"></span></summary>
+        <div class="chat-body">
+          <ol id="chat-log" class="chat-log" role="log" aria-label="聊天消息"></ol>
+          <form id="chat-form" class="chat-form">
+            <input id="chat-input" type="text" maxlength="240" autocomplete="off" placeholder="消息，或输入 / 查看命令" aria-label="聊天消息" />
+            <button type="submit">发送</button>
+          </form>
+        </div>
+      </details>
+
       <div class="crosshair" aria-hidden="true"></div>
-      <p id="chunk-progress" class="chunk-progress panel" role="status">正在绘制街区</p>
+
+      <div id="loading-curtain" class="loading-curtain" role="status">
+        <div class="curtain-card">
+          <span class="curtain-hanko" aria-hidden="true">東</span>
+          <h2 class="curtain-title">体素東京</h2>
+          <p class="curtain-haiku">墨田の灯 · 桜吹雪の夜</p>
+          <div class="curtain-track"><div id="loading-fill" class="curtain-fill"></div></div>
+          <p id="chunk-progress" class="curtain-status">正在绘制街区 0 / 324</p>
+        </div>
+      </div>
+
       <div id="toast" class="toast panel" role="status" hidden></div>
       <p id="graphics-error" class="graphics-error panel" role="status" hidden>无法启动三维视图。请在支持 WebGL 2 的浏览器中打开体素东京。</p>
     </div>

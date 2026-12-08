@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -8,16 +7,22 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { Block, BLOCKS, HOTBAR } from '../shared/blocks.js';
 import type { BlockId } from '../shared/blocks.js';
 import { DEFAULT_ATMOSPHERE } from '../shared/protocol.js';
-import type { Atmosphere, CameraMode, PlayerPose, PlayerState } from '../shared/protocol.js';
+import type { Atmosphere, CameraMode, PlayerPose, PlayerState, TimeOfDay } from '../shared/protocol.js';
 import {
   ASAKUSA, AVENUE, CASTLE, CHUNK_COUNT, CHUNK_SIZE, CHUNKS_X, CHUNKS_Z, isInsideWorld,
   MATSURI, ONSEN, readVoxel, RIVER, SHRINE, SPAWN, TOWER, VIADUCT, voxelIndex, WORLD_DEPTH, WORLD_HEIGHT, WORLD_WIDTH,
 } from '../shared/tokyoWorld.js';
 import type { VoxelPosition } from '../shared/tokyoWorld.js';
 import { CityLife } from './cityLife.js';
+import { attachCityMaterialEnhancements, VoxelLightField } from './lightField.js';
+import type { CityShaderUniforms } from './lightField.js';
 import { createMicroCity } from './microDetails.js';
 import type { MicroCityLayer } from './microDetails.js';
+import { createPostFxPasses } from './postfx.js';
+import type { CityPostFx } from './postfx.js';
 import { buildChunkMeshes, createChunkMaterials, disposeChunk } from './voxelMesher.js';
+
+export type RenderQuality = 'high' | 'low';
 
 type Point = readonly [number, number, number];
 
@@ -82,17 +87,32 @@ export function isLandmark(value: string | undefined): value is Landmark {
 }
 
 const LIGHTING = {
-  night: { top: 0x110e27, horizon: 0x463853, fog: 0x2c2946, sky: 0xb6c6ff, ground: 0x9a697f, key: 0xc5d2ff, density: 0.0016, ambient: 1.55, sun: 2.25, glow: 2.66, bloom: 0.34, pools: 1, stars: 1, exposure: 1.15 },
-  dusk: { top: 0x4a466c, horizon: 0xd88a7b, fog: 0xa66f81, sky: 0xdcb4d1, ground: 0xa77f88, key: 0xffc49c, density: 0.0014, ambient: 1.88, sun: 2.85, glow: 1.84, bloom: 0.23, pools: 0.57, stars: 0.18, exposure: 1.08 },
-  day: { top: 0x69a2d7, horizon: 0xc5cde6, fog: 0xa3b7ce, sky: 0xe4f2ff, ground: 0xc6aab7, key: 0xfff1d7, density: 0.0012, ambient: 2.3, sun: 3.3, glow: 0.97, bloom: 0.10, pools: 0.12, stars: 0, exposure: 1.01 },
+  night: {
+    top: 0x090c1c, horizon: 0x2b2348, fog: 0x18172f, sky: 0x8ea9f2, ground: 0x4b3556, key: 0xa0bcff,
+    density: 0.0022, ambient: 0.66, sun: 1.08, glow: 2.45, bloom: 0.50, bloomThreshold: 1.04, bloomRadius: 0.38,
+    pools: 1.18, stars: 1, exposure: 1.08, gi: 1.38, sunOffset: [-108, 128, 70] as Point,
+    gradeTint: 0xf9eeff, shadowTint: 0x0c1026, saturation: 1.15, contrast: 1.07,
+  },
+  dusk: {
+    top: 0x2c345c, horizon: 0xe68466, fog: 0x8f5d73, sky: 0xd9a8c4, ground: 0x6b4d5d, key: 0xffb37a,
+    density: 0.0019, ambient: 1.18, sun: 3.15, glow: 2.15, bloom: 0.42, bloomThreshold: 0.92, bloomRadius: 0.38,
+    pools: 0.62, stars: 0.22, exposure: 1.04, gi: 0.68, sunOffset: [-156, 62, 86] as Point,
+    gradeTint: 0xfff0e0, shadowTint: 0x1b1224, saturation: 1.12, contrast: 1.05,
+  },
+  day: {
+    top: 0x4b8ed4, horizon: 0xd8e6f5, fog: 0xb9cce0, sky: 0xe5f2ff, ground: 0xa99aa6, key: 0xfff3dc,
+    density: 0.0013, ambient: 1.72, sun: 3.45, glow: 1.05, bloom: 0.14, bloomThreshold: 1.05, bloomRadius: 0.24,
+    pools: 0.10, stars: 0, exposure: 1.00, gi: 0.18, sunOffset: [-96, 150, 68] as Point,
+    gradeTint: 0xfffbf4, shadowTint: 0x101826, saturation: 1.05, contrast: 1.03,
+  },
 };
 
 const LIGHT_POOLS = [
-  { position: [AVENUE.center - 0.5, 8, AVENUE.center + 1.5], color: 0xfa79c4, power: 230, distance: 26 },
+  { position: [AVENUE.center - 0.5, 8, AVENUE.center + 1.5], color: 0xfa79c4, power: 145, distance: 24 },
   { position: [TOWER.x + 0.5, TOWER.mainDeckY - 1, TOWER.z + 5], color: 0xffac62, power: 152, distance: 19 },
   { position: [ASAKUSA.axisX + 3, 11, ASAKUSA.pagodaZ + 9], color: 0xff985a, power: 140, distance: 26 },
   { position: [MATSURI.x + 0.5, 8, MATSURI.z + 1], color: 0xffb378, power: 105, distance: 24 },
-  { position: [ONSEN.pool.x, 4, ONSEN.pool.z], color: 0x9debd7, power: 75, distance: 20 },
+  { position: [ONSEN.pool.x, 4, ONSEN.pool.z], color: 0x9debd7, power: 28, distance: 14 },
   { position: [CASTLE.x + 2, 14, CASTLE.z - 10], color: 0xffdcb1, power: 130, distance: 29 },
 
 ] satisfies { position: Point; color: number; power: number; distance: number }[];
@@ -188,46 +208,115 @@ function raycast(world: Uint8Array, origin: THREE.Vector3, direction: THREE.Vect
 
 function createSky() {
   const uniforms = {
-    top: { value: new THREE.Color() },
-    horizon: { value: new THREE.Color() },
+    top: { value: new THREE.Color(LIGHTING.night.top) },
+    horizon: { value: new THREE.Color(LIGHTING.night.horizon) },
+    fog: { value: new THREE.Color(LIGHTING.night.fog) },
+    sunDir: { value: new THREE.Vector3(-0.62, 0.42, 0.36).normalize() },
     stars: { value: 1 },
+    time: { value: 0 },
+    rain: { value: 0 },
   };
+  const vertexShader = `
+    varying vec3 vDirection;
+    void main() {
+      vDirection = position;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `;
+  const fragmentShader = `
+    varying vec3 vDirection;
+    uniform vec3 top;
+    uniform vec3 horizon;
+    uniform vec3 fog;
+    uniform vec3 sunDir;
+    uniform float stars;
+    uniform float time;
+    uniform float rain;
+
+    float skyHash(float n) { return fract(sin(n) * 43758.5453); }
+    float skyNoise(vec2 p) {
+      vec2 i = floor(p);
+      vec2 f = fract(p);
+      vec2 u = f * f * (3.0 - 2.0 * f);
+      return mix(
+        mix(skyHash(i.x + i.y * 57.0), skyHash(i.x + 1.0 + i.y * 57.0), u.x),
+        mix(skyHash(i.x + (i.y + 1.0) * 57.0), skyHash(i.x + 1.0 + (i.y + 1.0) * 57.0), u.x),
+        u.y
+      );
+    }
+
+    void main() {
+      vec3 direction = normalize(vDirection);
+      float height = smoothstep(-0.08, 0.68, direction.y);
+      vec3 color = mix(horizon, top, height);
+
+      // Mie glow around sun/moon axis
+      float sunDot = max(0.0, dot(direction, normalize(sunDir)));
+      vec3 sunGlow = mix(vec3(0.45, 0.56, 0.92), vec3(1.0, 0.62, 0.38), 1.0 - smoothstep(0.15, 0.75, stars));
+      color += sunGlow * pow(sunDot, 7.0) * (0.28 * (1.0 - rain * 0.6));
+
+      // Drifting upper atmosphere clouds
+      if (direction.y > 0.02) {
+        vec2 cloudUv = direction.xz / (direction.y + 0.22) * 1.45 + vec2(time * 0.008, -time * 0.004);
+        float c = skyNoise(cloudUv * 2.2) * 0.6 + skyNoise(cloudUv * 4.7 + 3.1) * 0.4;
+        float cloudMask = smoothstep(0.50 - rain * 0.16, 0.84, c) * smoothstep(0.02, 0.28, direction.y) * smoothstep(0.85, 0.22, direction.y);
+        vec3 cloudCol = mix(horizon * 1.15, vec3(0.95, 0.88, 0.92), 0.35 + 0.45 * pow(sunDot, 3.0));
+        color = mix(color, cloudCol, cloudMask * (0.36 + 0.24 * rain));
+      }
+
+      // Stars & crescent moon glow
+      vec3 cell = floor(direction * 172.0);
+      float starNoise = fract(sin(dot(cell, vec3(43.73, 81.41, 21.37))) * 43758.5453);
+      float star = step(0.9980, starNoise) * smoothstep(0.04, 0.48, direction.y);
+      vec3 moon = normalize(vec3(0.36, 0.36, -0.86));
+      float moonDistance = length(direction - moon);
+      float halo = max(0.0, 0.14 - moonDistance) * 0.52;
+      float disc = 1.0 - smoothstep(0.020, 0.023, moonDistance);
+      color += vec3(0.68, 0.80, 1.0) * (star * 0.26 + halo + disc * 0.62) * stars * (1.0 - rain * 0.85);
+
+      // Mount Fuji silhouette in WNW/NE background + distant Tokyo skyline rim
+      float az = atan(direction.z, direction.x);
+      float fujiDelta = abs(mod(az + 1.04 + 3.14159, 6.28318) - 3.14159);
+      float fujiSlope = max(0.0, 0.088 - abs(fujiDelta) * 0.23);
+      float fujiTop = min(fujiSlope, 0.072);
+      float skylineCol = floor((az + 3.14159) * 38.0);
+      float skylineH = (0.008 + skyHash(skylineCol) * 0.017) * step(0.38, skyHash(skylineCol * 1.9));
+      float ridge = max(fujiTop, skylineH) * (1.0 - rain * 0.22);
+
+      if (direction.y > -0.01 && direction.y < ridge) {
+        vec3 ridgeTint = mix(fog * 0.88, top * 0.65, 0.45);
+        if (fujiTop > skylineH && direction.y > 0.048) {
+          // Snow cap on Mt Fuji summit
+          float snowMix = mix(0.26, 0.78, 1.0 - stars * 0.65);
+          ridgeTint = mix(ridgeTint, mix(vec3(0.62, 0.68, 0.88), vec3(0.98, 0.94, 0.95), 1.0 - stars), snowMix);
+        } else if (skylineH >= fujiTop && direction.y < skylineH - 0.002 && stars > 0.15) {
+          // Faint distant city lights along outer horizon
+          float win = step(0.86, skyNoise(vec2(az * 240.0, direction.y * 580.0)));
+          ridgeTint += vec3(1.0, 0.72, 0.42) * win * 0.22 * stars;
+        }
+        color = ridgeTint;
+      }
+
+      // Smooth horizon mist blend
+      float lower = smoothstep(0.05, -0.04, direction.y);
+      color = mix(color, fog, lower);
+
+      gl_FragColor = vec4(color, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }
+  `;
   const material = new THREE.ShaderMaterial({
-    uniforms, side: THREE.BackSide, depthWrite: false, fog: false,
-    vertexShader: `
-      varying vec3 vDirection;
-      void main() {
-        vDirection = position;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      varying vec3 vDirection;
-      uniform vec3 top;
-      uniform vec3 horizon;
-      uniform float stars;
-      void main() {
-        vec3 direction = normalize(vDirection);
-        float height = smoothstep(-0.12, 0.7, direction.y);
-        vec3 color = mix(horizon, top, height);
-        vec3 cell = floor(direction * 167.0);
-        float noise = fract(sin(dot(cell, vec3(43.73, 81.41, 21.37))) * 43758.5453);
-        float star = step(0.9982, noise) * smoothstep(0.02, 0.45, direction.y);
-        vec3 moon = normalize(vec3(0.36, 0.36, -0.86));
-        float moonDistance = length(direction - moon);
-        float halo = max(0.0, 0.13 - moonDistance) * 0.48;
-        float disc = 1.0 - smoothstep(0.021, 0.024, moonDistance);
-        color += vec3(0.65, 0.77, 1.0) * (star * 0.23 + halo + disc * 0.52) * stars;
-        gl_FragColor = vec4(color, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
+    uniforms, side: THREE.BackSide, depthWrite: false, fog: false, vertexShader, fragmentShader,
   });
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(440, 32, 20), material);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(560, 40, 24), material);
   mesh.renderOrder = -100;
   mesh.frustumCulled = false;
-  return { mesh, uniforms };
+
+  const probeScene = new THREE.Scene();
+  const probeMesh = new THREE.Mesh(new THREE.SphereGeometry(20, 24, 16), material);
+  probeScene.add(probeMesh);
+  return { mesh, uniforms, probeScene };
 }
 
 function visitorLabel(player: PlayerState): THREE.Sprite {
@@ -257,15 +346,88 @@ function visitorLabel(player: PlayerState): THREE.Sprite {
   return label;
 }
 
+function createOcean() {
+  const uniforms = {
+    uTime: { value: 0 },
+    uSkyTop: { value: new THREE.Color(LIGHTING.night.top) },
+    uSkyHorizon: { value: new THREE.Color(LIGHTING.night.horizon) },
+    uFogColor: { value: new THREE.Color(LIGHTING.night.fog) },
+    uSunColor: { value: new THREE.Color(LIGHTING.night.key) },
+    uSunDir: { value: new THREE.Vector3(-0.62, 0.42, 0.36).normalize() },
+    uFogDensity: { value: LIGHTING.night.density },
+    uNightMix: { value: 1.0 },
+  };
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    fog: false,
+    vertexShader: `
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vWorldPos;
+      uniform float uTime;
+      uniform vec3 uSkyTop;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uFogColor;
+      uniform vec3 uSunColor;
+      uniform vec3 uSunDir;
+      uniform float uFogDensity;
+      uniform float uNightMix;
+
+      void main() {
+        vec2 p = vWorldPos.xz;
+        float w1 = sin(p.x * 0.17 + uTime * 0.85 + p.y * 0.08);
+        float w2 = cos(p.y * 0.21 - uTime * 0.72 + p.x * 0.06);
+        float w3 = sin((p.x - p.y) * 0.34 + uTime * 1.4);
+        vec3 n = normalize(vec3((w1 + w3 * 0.5) * 0.045, 1.0, (w2 - w3 * 0.5) * 0.045));
+
+        vec3 v = normalize(cameraPosition - vWorldPos);
+        float fresnel = pow(1.0 - max(0.0, dot(n, v)), 4.0);
+        vec3 deepWater = mix(vec3(0.03, 0.07, 0.13), vec3(0.015, 0.025, 0.055), uNightMix);
+        vec3 reflSky = mix(uSkyHorizon, uSkyTop, 0.25 + 0.55 * fresnel);
+
+        vec3 reflDir = reflect(-v, n);
+        float spec = pow(max(0.0, dot(reflDir, normalize(uSunDir))), 76.0);
+        vec3 color = mix(deepWater, reflSky, 0.20 + 0.72 * fresnel) + uSunColor * spec * (0.28 + 0.45 * (1.0 - uNightMix));
+
+        // Subtle urban rim light reflection around the 288x288 plinth perimeter
+        vec2 halfCity = vec2(${(WORLD_WIDTH * 0.5).toFixed(1)}, ${(WORLD_DEPTH * 0.5).toFixed(1)});
+        vec2 dBox = abs(p - halfCity) - halfCity;
+        float rimDist = length(max(dBox, 0.0));
+        float rimGlow = exp(-rimDist * 0.045) * (0.14 + 0.24 * uNightMix);
+        color += mix(vec3(0.45, 0.62, 0.92), vec3(0.92, 0.42, 0.72), 0.45 + 0.35 * sin(p.x * 0.06 + p.y * 0.05)) * rimGlow;
+
+        float dist = length(cameraPosition - vWorldPos);
+        float fogAmt = 1.0 - exp(-pow(dist * uFogDensity, 1.65));
+        color = mix(color, uFogColor, clamp(fogAmt, 0.0, 1.0));
+        gl_FragColor = vec4(color, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1800, 1800), material);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(WORLD_WIDTH / 2, -2.88, WORLD_DEPTH / 2);
+  mesh.renderOrder = -20;
+  return { mesh, uniforms };
+}
+
 export class TokyoEngine {
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(43, 1, 0.12, 960);
+  private readonly camera = new THREE.PerspectiveCamera(43, 1, 0.12, 1100);
   private readonly renderer: THREE.WebGLRenderer;
   private readonly composer: EffectComposer | null;
   private readonly bloom: UnrealBloomPass | null;
-  private readonly studioProbe: THREE.WebGLRenderTarget | null;
+  private readonly postfx: CityPostFx | null;
   private readonly controls: OrbitControls;
   private readonly sky = createSky();
+  private readonly ocean = createOcean();
   private readonly fog = new THREE.FogExp2(LIGHTING.night.fog, LIGHTING.night.density);
   private readonly hemisphere = new THREE.HemisphereLight();
   private readonly sun = new THREE.DirectionalLight();
@@ -275,8 +437,11 @@ export class TokyoEngine {
     return { light, power };
   });
   private readonly lightColor = new THREE.Color();
+  private readonly tempVec = new THREE.Vector3();
   private readonly city = new CityLife();
   private readonly materials = createChunkMaterials();
+  private readonly lightField: VoxelLightField;
+  private readonly shaderUniforms: CityShaderUniforms;
   private readonly chunks = new Map<number, THREE.Group>();
   private readonly pendingChunks = new Set(CHUNK_ORDER);
   private readonly dirtyChunks = new Set<number>();
@@ -292,6 +457,12 @@ export class TokyoEngine {
   private readonly baseWorld: Uint8Array;
   private world: Uint8Array;
   private microCity: MicroCityLayer;
+  private skyEnvTarget: THREE.WebGLRenderTarget | null = null;
+  private envTimeOfDay: TimeOfDay | null = null;
+  private quality: RenderQuality = 'high';
+  private container: HTMLElement | null = null;
+  private introPlayed = false;
+  private shadowRadius = 115;
   private atmosphere: Atmosphere = { ...DEFAULT_ATMOSPHERE };
   private currentMode: CameraMode = 'orbit';
   private selectedBlock: BlockId = HOTBAR[0];
@@ -309,11 +480,15 @@ export class TokyoEngine {
   fps = 0;
 
   constructor(container: HTMLElement, initialWorld: Uint8Array, private readonly onEdit: (position: VoxelPosition, block: BlockId) => void) {
+    this.container = container;
     this.baseWorld = initialWorld.slice();
     this.world = initialWorld;
+    this.lightField = new VoxelLightField(initialWorld);
+    this.shaderUniforms = attachCityMaterialEnhancements(this.materials, this.lightField);
+
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
@@ -322,37 +497,45 @@ export class TokyoEngine {
     this.canvas.setAttribute('aria-label', '可互动的体素东京三维城市');
     container.append(this.canvas);
 
-    const supportsBloom = this.renderer.extensions.has('EXT_color_buffer_float')
+    const supportsFloat = this.renderer.extensions.has('EXT_color_buffer_float')
       || this.renderer.extensions.has('EXT_color_buffer_half_float');
-    if (supportsBloom) {
-      const studio = new RoomEnvironment();
-      const generator = new THREE.PMREMGenerator(this.renderer);
-      this.studioProbe = generator.fromScene(studio, 0.08);
-      generator.dispose();
-      studio.dispose();
-      this.materials.transparent.envMap = this.studioProbe.texture;
-      this.materials.transparent.envMapIntensity = 0.38;
-      this.composer = new EffectComposer(this.renderer);
+    if (supportsFloat) {
+      const maxSamples = this.renderer.capabilities.isWebGL2 ? Math.min(4, this.renderer.capabilities.maxSamples || 0) : 0;
+      const composerTarget = new THREE.WebGLRenderTarget(1, 1, {
+        type: THREE.HalfFloatType,
+        samples: maxSamples,
+      });
+      this.composer = new EffectComposer(this.renderer, composerTarget);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), LIGHTING.night.bloom, 0.16, 1.40);
+      this.bloom = new UnrealBloomPass(
+        new THREE.Vector2(1, 1),
+        LIGHTING.night.bloom,
+        LIGHTING.night.bloomRadius,
+        LIGHTING.night.bloomThreshold,
+      );
       this.composer.addPass(this.bloom);
       this.composer.addPass(new OutputPass());
+      this.postfx = createPostFxPasses();
+      this.composer.addPass(this.postfx.tiltShiftH);
+      this.composer.addPass(this.postfx.tiltShiftVGrade);
     } else {
-      this.studioProbe = null;
       this.composer = null;
       this.bloom = null;
+      this.postfx = null;
     }
+
     this.microCity = this.createMicroLayer();
+    this.rebuildSkyEnvMap(this.atmosphere.timeOfDay);
 
     this.scene.fog = this.fog;
 
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
-    Object.assign(this.sun.shadow.camera, { left: -115, right: 115, top: 115, bottom: -115, near: 10, far: 350 });
+    Object.assign(this.sun.shadow.camera, { left: -115, right: 115, top: 115, bottom: -115, near: 10, far: 420 });
     this.sun.shadow.camera.updateProjectionMatrix();
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.04;
-    this.scene.add(this.hemisphere, this.sun, this.sun.target, this.sky.mesh, this.city.root, this.microCity.root);
+    this.scene.add(this.hemisphere, this.sun, this.sun.target, this.sky.mesh, this.ocean.mesh, this.city.root, this.microCity.root);
     for (const { light } of this.lightPools) this.scene.add(light);
     this.addDioramaBase();
 
@@ -456,7 +639,33 @@ export class TokyoEngine {
     this.controls.enabled = false;
   }
 
-  setAtmosphere(atmosphere: Atmosphere): void { this.atmosphere = { ...atmosphere }; }
+  setAtmosphere(atmosphere: Atmosphere): void {
+    this.atmosphere = { ...atmosphere };
+    this.rebuildSkyEnvMap(this.atmosphere.timeOfDay);
+  }
+
+  setQuality(quality: RenderQuality): void {
+    if (this.quality === quality) return;
+    this.quality = quality;
+    this.shaderUniforms.uCityWeathering.value = quality === 'high' ? 1.0 : 0.0;
+    if (this.container) this.resize(this.container);
+  }
+
+  playIntroReveal(): void {
+    if (this.introPlayed || this.currentMode !== 'orbit' || this.transition) return;
+    this.introPlayed = true;
+    this.camera.position.set(-124, 276, 408);
+    this.controls.target.set(WORLD_WIDTH / 2, 16, WORLD_DEPTH / 2);
+    this.transition = {
+      fromEye: this.camera.position.clone(),
+      fromTarget: this.controls.target.clone(),
+      eye: new THREE.Vector3(...LANDMARKS.overview.eye),
+      target: new THREE.Vector3(...LANDMARKS.overview.target),
+      elapsed: 0,
+    };
+    this.controls.enabled = false;
+  }
+
   selectBlock(block: BlockId): void { this.selectedBlock = block; }
 
   replaceWorld(world: Uint8Array): void {
@@ -465,6 +674,7 @@ export class TokyoEngine {
     if (previous === world) return;
     if (!world.some((block, index) => block !== previous[index])) return;
     this.microCity.syncEdits(world);
+    this.lightField.rebuild(world);
     this.renderer.shadowMap.needsUpdate = true;
     this.dirtyChunks.clear();
     this.pendingChunks.clear();
@@ -476,6 +686,7 @@ export class TokyoEngine {
     const index = voxelIndex(x, y, z);
     if (this.world[index] === block) return;
     this.world[index] = block;
+    this.lightField.updateRegion(this.world, x, y, z);
     if (this.microCity.updateEdit(index, block)) this.renderer.shadowMap.needsUpdate = true;
     // AO samples diagonal neighbors, including the four chunks meeting at a corner.
     const minX = Math.max(0, Math.floor((x - 1) / CHUNK_SIZE));
@@ -511,27 +722,19 @@ export class TokyoEngine {
   }
 
   private addDioramaBase(): void {
-    const slab = (extra: number, y: number, thickness: number, color: number): void => {
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(WORLD_WIDTH + extra, thickness, WORLD_DEPTH + extra), new THREE.MeshLambertMaterial({ color }));
+    const slab = (extra: number, y: number, thickness: number, color: number, roughness = 0.42, metalness = 0.24): void => {
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(WORLD_WIDTH + extra, thickness, WORLD_DEPTH + extra),
+        new THREE.MeshStandardMaterial({ color, roughness, metalness }),
+      );
       mesh.position.set(WORLD_WIDTH / 2, y, WORLD_DEPTH / 2);
+      mesh.receiveShadow = true;
       this.scene.add(mesh);
     };
-    slab(0.0, -0.69, 1.38, 0x333b53);
-    slab(0.7, -1.52, 0.28, 0x68566d);
-    slab(1.2, -2.16, 1.06, 0x202e46);
-    slab(1.55, -2.75, 0.19, 0x4b536c);
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_WIDTH + 552, WORLD_DEPTH + 552), new THREE.MeshBasicMaterial({ color: 0x242640 }));
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.set(WORLD_WIDTH / 2, -3.02, WORLD_DEPTH / 2);
-    const gridSize = Math.max(WORLD_WIDTH, WORLD_DEPTH) + 264;
-    const grid = new THREE.GridHelper(gridSize, gridSize / 2, 0x3c3a59, 0x3a3858);
-    grid.position.set(WORLD_WIDTH / 2, -3, WORLD_DEPTH / 2);
-    for (const material of Array.isArray(grid.material) ? grid.material : [grid.material]) {
-      material.transparent = true;
-      material.opacity = 0.37;
-      material.depthWrite = false;
-    }
-    this.scene.add(floor, grid);
+    slab(0.2, -0.68, 1.36, 0x151722, 0.46, 0.22);
+    slab(0.75, -1.48, 0.20, 0xc9a45c, 0.34, 0.72);
+    slab(1.3, -2.06, 0.96, 0x11131c, 0.40, 0.28);
+    slab(1.7, -2.68, 0.28, 0x26293a, 0.48, 0.30);
   }
 
   private bindInput(): void {
@@ -600,18 +803,53 @@ export class TokyoEngine {
   private resize(container: HTMLElement): void {
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
-    const ratio = Math.min(window.devicePixelRatio || 1, width < 700 ? 1.25 : 1.5);
+    const maxCap = this.quality === 'low' ? 1.1 : width < 700 ? 1.25 : 1.5;
+    const ratio = Math.min(window.devicePixelRatio || 1, maxCap);
     this.camera.aspect = width / height;
     this.updateProjection();
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(width, height, false);
     this.composer?.setPixelRatio(ratio);
     this.composer?.setSize(width, height);
+    this.postfx?.setSize(width * ratio, height * ratio);
   }
 
   private updateProjection(): void {
     this.camera.fov = this.currentMode === 'explore' ? 63 : 43 + Math.min(30, Math.max(0, 1 - this.camera.aspect) * 61);
     this.camera.updateProjectionMatrix();
+  }
+
+  private rebuildSkyEnvMap(timeOfDay: TimeOfDay): void {
+    if (!this.composer || this.envTimeOfDay === timeOfDay) return;
+    this.envTimeOfDay = timeOfDay;
+    const profile = LIGHTING[timeOfDay];
+    const prevTop = this.sky.uniforms.top.value.clone();
+    const prevHorizon = this.sky.uniforms.horizon.value.clone();
+    const prevFog = this.sky.uniforms.fog.value.clone();
+    const prevStars = this.sky.uniforms.stars.value;
+
+    this.sky.uniforms.top.value.setHex(profile.top);
+    this.sky.uniforms.horizon.value.setHex(profile.horizon);
+    this.sky.uniforms.fog.value.setHex(profile.fog);
+    this.sky.uniforms.stars.value = profile.stars;
+
+    const generator = new THREE.PMREMGenerator(this.renderer);
+    const nextEnv = generator.fromScene(this.sky.probeScene, 0.04);
+    generator.dispose();
+
+    this.sky.uniforms.top.value.copy(prevTop);
+    this.sky.uniforms.horizon.value.copy(prevHorizon);
+    this.sky.uniforms.fog.value.copy(prevFog);
+    this.sky.uniforms.stars.value = prevStars;
+
+    this.skyEnvTarget?.dispose();
+    this.skyEnvTarget = nextEnv;
+    this.materials.transparent.envMap = nextEnv.texture;
+    this.materials.transparent.envMapIntensity = 0.65;
+    this.materials.opaque.envMap = nextEnv.texture;
+    this.materials.opaque.envMapIntensity = 0.16;
+    this.microCity.glass.envMap = nextEnv.texture;
+    this.microCity.glass.envMapIntensity = 0.62;
   }
 
   private applyLighting(mix: number): void {
@@ -620,23 +858,63 @@ export class TokyoEngine {
     const blendColor = (color: THREE.Color, target: number): void => {
       color.lerp(this.lightColor.setHex(target), mix);
     };
-    blendColor(this.sky.uniforms.top.value, wet && this.atmosphere.timeOfDay === 'day' ? 0x687890 : profile.top);
-    blendColor(this.sky.uniforms.horizon.value, wet && this.atmosphere.timeOfDay === 'day' ? 0x9babc2 : profile.horizon);
+    const skyTopHex = wet && this.atmosphere.timeOfDay === 'day' ? 0x5c6e86 : profile.top;
+    const skyHorizonHex = wet && this.atmosphere.timeOfDay === 'day' ? 0x95a5bc : profile.horizon;
+    blendColor(this.sky.uniforms.top.value, skyTopHex);
+    blendColor(this.sky.uniforms.horizon.value, skyHorizonHex);
+    blendColor(this.sky.uniforms.fog.value, profile.fog);
     blendColor(this.fog.color, profile.fog);
     blendColor(this.hemisphere.color, profile.sky);
     blendColor(this.hemisphere.groundColor, profile.ground);
     blendColor(this.sun.color, profile.key);
+
     this.sky.uniforms.stars.value = THREE.MathUtils.lerp(this.sky.uniforms.stars.value, wet ? 0 : profile.stars, mix);
-    this.fog.density = THREE.MathUtils.lerp(this.fog.density, profile.density + (wet ? 0.00065 : 0), mix);
+    this.sky.uniforms.rain.value = THREE.MathUtils.lerp(this.sky.uniforms.rain.value, wet ? 1 : 0, mix);
+    const sunDir = this.tempVec.set(...profile.sunOffset).normalize();
+    this.sky.uniforms.sunDir.value.lerp(sunDir, mix).normalize();
+
+    const focus = this.currentMode === 'orbit' ? this.controls.target : this.explorer;
+    const camDist = this.camera.position.distanceTo(focus);
+    const fogScale = THREE.MathUtils.lerp(1.0, 0.46, THREE.MathUtils.clamp((camDist - 80) / 240, 0, 1));
+    const targetDensity = (profile.density + (wet ? 0.00028 : 0)) * fogScale;
+    this.fog.density = THREE.MathUtils.lerp(this.fog.density, targetDensity, mix);
     this.hemisphere.intensity = THREE.MathUtils.lerp(this.hemisphere.intensity, profile.ambient, mix);
-    this.sun.intensity = THREE.MathUtils.lerp(this.sun.intensity, profile.sun * (wet ? 0.67 : 1), mix);
+    this.sun.intensity = THREE.MathUtils.lerp(this.sun.intensity, profile.sun * (wet ? 0.62 : 1), mix);
     for (const { light, power } of this.lightPools) {
       light.intensity = THREE.MathUtils.lerp(light.intensity, power * profile.pools, mix);
     }
+
     const glow = THREE.MathUtils.lerp(this.materials.emissive.color.r, profile.glow, mix);
     this.materials.emissive.color.setScalar(glow);
     this.microCity.emissive.color.setScalar(glow);
-    if (this.bloom) this.bloom.strength = THREE.MathUtils.lerp(this.bloom.strength, profile.bloom, mix);
+
+    this.shaderUniforms.uCityGiIntensity.value = THREE.MathUtils.lerp(this.shaderUniforms.uCityGiIntensity.value, profile.gi, mix);
+    this.shaderUniforms.uCityWetness.value = THREE.MathUtils.lerp(this.shaderUniforms.uCityWetness.value, wet ? 1 : 0, mix);
+    this.shaderUniforms.uCitySkyTop.value.copy(this.sky.uniforms.top.value);
+    this.shaderUniforms.uCitySkyHorizon.value.copy(this.sky.uniforms.horizon.value);
+    this.materials.opaque.envMapIntensity = THREE.MathUtils.lerp(
+      this.materials.opaque.envMapIntensity,
+      wet ? 0.42 : 0.14,
+      mix,
+    );
+
+    this.ocean.uniforms.uSkyTop.value.copy(this.sky.uniforms.top.value);
+    this.ocean.uniforms.uSkyHorizon.value.copy(this.sky.uniforms.horizon.value);
+    this.ocean.uniforms.uFogColor.value.copy(this.fog.color);
+    this.ocean.uniforms.uSunColor.value.copy(this.sun.color);
+    this.ocean.uniforms.uSunDir.value.copy(this.sky.uniforms.sunDir.value);
+    this.ocean.uniforms.uFogDensity.value = this.fog.density;
+    this.ocean.uniforms.uNightMix.value = THREE.MathUtils.lerp(
+      this.ocean.uniforms.uNightMix.value,
+      this.atmosphere.timeOfDay === 'night' ? 1 : this.atmosphere.timeOfDay === 'dusk' ? 0.45 : 0,
+      mix,
+    );
+
+    if (this.bloom) {
+      this.bloom.strength = THREE.MathUtils.lerp(this.bloom.strength, profile.bloom, mix);
+      this.bloom.threshold = THREE.MathUtils.lerp(this.bloom.threshold, profile.bloomThreshold, mix);
+      this.bloom.radius = THREE.MathUtils.lerp(this.bloom.radius, profile.bloomRadius, mix);
+    }
     this.renderer.toneMappingExposure = THREE.MathUtils.lerp(this.renderer.toneMappingExposure, profile.exposure, mix);
   }
 
@@ -796,8 +1074,8 @@ export class TokyoEngine {
 
   private createMicroLayer(): MicroCityLayer {
     const microCity = createMicroCity(this.baseWorld);
-    microCity.glass.envMap = this.studioProbe?.texture ?? null;
-    microCity.glass.envMapIntensity = 0.54;
+    microCity.glass.envMap = this.skyEnvTarget?.texture ?? null;
+    microCity.glass.envMapIntensity = 0.62;
     return microCity;
   }
 
@@ -823,11 +1101,31 @@ export class TokyoEngine {
     const x = Math.round(focus.x / 2) * 2;
     const y = Math.round(focus.y / 2) * 2;
     const z = Math.round(focus.z / 2) * 2;
+
+    const distance = this.camera.position.distanceTo(focus);
+    const desiredRadius = THREE.MathUtils.clamp(distance * 0.42, 65, 178);
+    let dirty = false;
+    if (Math.abs(desiredRadius - this.shadowRadius) > 6) {
+      this.shadowRadius = desiredRadius;
+      Object.assign(this.sun.shadow.camera, {
+        left: -desiredRadius, right: desiredRadius, top: desiredRadius, bottom: -desiredRadius,
+      });
+      this.sun.shadow.camera.updateProjectionMatrix();
+      dirty = true;
+    }
+
+    const [sx, sy, sz] = LIGHTING[this.atmosphere.timeOfDay].sunOffset;
     const target = this.sun.target.position;
-    if (target.x === x && target.y === y && target.z === z) return;
-    target.set(x, y, z);
-    this.sun.position.set(x - 104, y + 138, z + 65);
-    this.renderer.shadowMap.needsUpdate = true;
+    if (target.x !== x || target.y !== y || target.z !== z || dirty) {
+      target.set(x, y, z);
+      this.sun.position.set(x + sx, y + sy, z + sz);
+      this.renderer.shadowMap.needsUpdate = true;
+    } else if (
+      this.sun.position.x !== x + sx || this.sun.position.y !== y + sy || this.sun.position.z !== z + sz
+    ) {
+      this.sun.position.set(x + sx, y + sy, z + sz);
+      this.renderer.shadowMap.needsUpdate = true;
+    }
   }
 
   private frame(time: number): void {
@@ -850,7 +1148,33 @@ export class TokyoEngine {
     this.updateVisitors(dt);
     this.city.update(dt, this.atmosphere.weather, this.atmosphere.timeOfDay);
     this.sky.mesh.position.copy(this.camera.position);
+    this.sky.uniforms.time.value = this.elapsed;
+    this.ocean.uniforms.uTime.value = this.elapsed;
+    this.shaderUniforms.uCityTime.value = this.elapsed;
     this.applyLighting(1 - Math.exp(-4 * dt));
+
+    if (this.postfx) {
+      const profile = LIGHTING[this.atmosphere.timeOfDay];
+      let focusY = 0.48;
+      if (this.currentMode === 'orbit') {
+        this.tempVec.copy(this.controls.target).project(this.camera);
+        focusY = THREE.MathUtils.clamp(this.tempVec.y * 0.5 + 0.5, 0.25, 0.72);
+      }
+      const high = this.quality === 'high';
+      this.postfx.update({
+        focusY,
+        blurStrength: this.currentMode === 'orbit' && high ? 0.90 : 0,
+        vignette: high ? 0.30 : 0.16,
+        chroma: high ? 0.00095 : 0,
+        grain: high ? 0.015 : 0,
+        saturation: profile.saturation,
+        contrast: profile.contrast,
+        gradeTint: profile.gradeTint,
+        shadowTint: profile.shadowTint,
+        time: this.elapsed,
+      });
+    }
+
     if (this.composer) this.composer.render(dt);
     else this.renderer.render(this.scene, this.camera);
   }

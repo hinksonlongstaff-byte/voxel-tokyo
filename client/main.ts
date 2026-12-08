@@ -6,7 +6,7 @@ import { CHUNK_COUNT, generateTokyoWorld, WORLD_VOLUME } from '../shared/tokyoWo
 import type { VoxelPosition } from '../shared/tokyoWorld.js';
 import { getSwatchDataUrl, TILE } from './textures.js';
 import { isLandmark, TokyoEngine } from './tokyoEngine.js';
-import type { Landmark } from './tokyoEngine.js';
+import type { Landmark, RenderQuality } from './tokyoEngine.js';
 import './style.css';
 
 function element<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -22,6 +22,11 @@ const onlineCount = element('online-count');
 const pingValue = element('ping-value');
 const fpsValue = element('fps-value');
 const chunkProgress = element('chunk-progress');
+const loadingCurtain = element('loading-curtain');
+const loadingFill = element('loading-fill');
+const telemetryToggle = element<HTMLButtonElement>('telemetry-toggle');
+const telemetryDrawer = element('telemetry-drawer');
+const qualityToggle = element<HTMLButtonElement>('quality-toggle');
 const rleRatio = element('rle-ratio');
 const rleSize = element('rle-size');
 const hotbar = element('hotbar');
@@ -53,6 +58,8 @@ let retries = 0;
 let unread = 0;
 let lastFlightState: boolean | undefined;
 let toastTimer: number | undefined;
+let introTriggered = false;
+let currentQuality: RenderQuality = 'high';
 const activeLandmarks: Record<CameraMode, Landmark> = { orbit: 'overview', explore: 'overview' };
 
 const rejectionLabels = {
@@ -303,6 +310,7 @@ try {
   engine = new TokyoEngine(element('scene'), initialWorld, editBlock);
 } catch (error) {
   console.error('Could not start the Tokyo renderer', error);
+  loadingCurtain.classList.add('is-done');
   element('graphics-error').hidden = false;
   chunkProgress.hidden = true;
   for (const button of [...modeButtons, ...landmarks.map(({ button }) => button)]) button.disabled = true;
@@ -357,10 +365,43 @@ chatForm.addEventListener('submit', (event) => {
   else showToast('聊天将在联机后启用。');
 });
 
+function toggleTelemetry(): void {
+  const nextOpen = telemetryDrawer.hidden;
+  telemetryDrawer.hidden = !nextOpen;
+  telemetryToggle.setAttribute('aria-expanded', String(nextOpen));
+}
+
+telemetryToggle.addEventListener('click', (event) => {
+  if (event.detail > 0) telemetryToggle.blur();
+  toggleTelemetry();
+});
+
+qualityToggle.addEventListener('click', (event) => {
+  if (event.detail > 0) qualityToggle.blur();
+  currentQuality = currentQuality === 'high' ? 'low' : 'high';
+  engine?.setQuality(currentQuality);
+  hud.dataset.quality = currentQuality;
+  qualityToggle.textContent = currentQuality === 'high' ? '电影' : '流畅';
+  qualityToggle.setAttribute('aria-pressed', String(currentQuality === 'high'));
+});
+
 window.addEventListener('keydown', (event) => {
   const target = event.target;
   if (event.isComposing || (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select')))) return;
-  if (event.code === 'KeyV' && !event.repeat) {
+  if (event.code === 'Backquote' && !event.repeat) {
+    event.preventDefault();
+    toggleTelemetry();
+  } else if (event.altKey && /^Digit[0-9]$/u.test(event.code) && (engine?.mode ?? 'orbit') === 'orbit') {
+    const digit = Number(event.code.slice(-1));
+    const slot = digit === 0 ? 9 : digit - 1;
+    const item = landmarks[slot];
+    if (item && engine) {
+      event.preventDefault();
+      activeLandmarks[engine.mode] = item.landmark;
+      engine.showLandmark(item.landmark);
+      updateLandmarks();
+    }
+  } else if (event.code === 'KeyV' && !event.repeat) {
     event.preventDefault();
     if (target instanceof HTMLElement) target.blur();
     setMode(engine?.mode === 'explore' ? 'orbit' : 'explore');
@@ -369,7 +410,7 @@ window.addEventListener('keydown', (event) => {
     engine?.releasePointer();
     chat.open = true;
     chatInput.focus();
-  } else if (/^Digit[1-9]$/u.test(event.code)) {
+  } else if (!event.altKey && /^Digit[1-9]$/u.test(event.code)) {
     selectSlot(Number(event.code.slice(-1)) - 1);
   }
 });
@@ -381,12 +422,18 @@ window.setInterval(() => {
 window.setInterval(() => { void refreshMetrics(); }, 8000);
 window.setInterval(() => {
   fpsValue.textContent = engine?.fps ? String(engine.fps) : '—';
-  if (!chunkProgress.hidden && engine) {
+  if (engine && !loadingCurtain.classList.contains('is-done')) {
     const loaded = engine.loadedChunks;
-    chunkProgress.hidden = loaded === CHUNK_COUNT;
-    if (!chunkProgress.hidden) chunkProgress.textContent = `正在绘制街区 ${loaded} / ${CHUNK_COUNT}`;
+    loadingFill.style.width = `${Math.round((loaded / CHUNK_COUNT) * 100)}%`;
+    chunkProgress.textContent = `正在绘制街区 ${loaded} / ${CHUNK_COUNT}`;
+    if (loaded >= CHUNK_COUNT && !introTriggered) {
+      introTriggered = true;
+      chunkProgress.hidden = true;
+      loadingCurtain.classList.add('is-done');
+      engine.playIntroReveal();
+    }
   }
   updateFlightHelp();
-}, 350);
+}, 180);
 
 connect();
