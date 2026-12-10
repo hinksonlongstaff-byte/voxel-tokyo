@@ -47,6 +47,7 @@ const timeButtons = [...document.querySelectorAll<HTMLButtonElement>('button[dat
 const weatherButtons = [...document.querySelectorAll<HTMLButtonElement>('button[data-weather]')];
 const flightHelp = element('vertical-help');
 const initialWorld: Uint8Array = generateTokyoWorld();
+const isStaticHost = window.location.hostname.endsWith('.github.io') || window.location.protocol === 'file:';
 const players = new Map<string, PlayerState>();
 const chatClock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
@@ -76,9 +77,9 @@ function showToast(message: string): void {
   toastTimer = window.setTimeout(() => { toast.hidden = true; }, 2750);
 }
 
-function setConnection(state: 'connecting' | 'online' | 'offline'): void {
-  const labels = { connecting: '正在连接', online: '联机已连接', offline: '离线预览 · 正在重连' };
-  connection.dataset.state = state;
+function setConnection(state: 'connecting' | 'online' | 'offline' | 'standalone'): void {
+  const labels = { connecting: '正在连接', online: '联机已连接', offline: '离线预览 · 正在重连', standalone: '独立展陈' };
+  connection.dataset.state = state === 'standalone' ? 'online' : state;
   connectionLabel.textContent = labels[state];
 }
 
@@ -244,6 +245,10 @@ async function refreshMetrics(): Promise<void> {
 }
 
 function editBlock(position: VoxelPosition, blockId: BlockId): void {
+  if (isStaticHost) {
+    engine?.updateBlock(position, blockId);
+    return;
+  }
   if (!ownId || !send({ type: 'block_set', ...position, blockId })) showToast('连接后即可与其他访客一起建造。');
 }
 
@@ -408,7 +413,7 @@ window.addEventListener('keydown', (event) => {
     event.preventDefault();
     if (target instanceof HTMLElement) target.blur();
     setMode(engine?.mode === 'explore' ? 'orbit' : 'explore');
-  } else if (event.code === 'Enter' && !(target instanceof HTMLElement && target.matches('button, summary'))) {
+  } else if (event.code === 'Enter' && !isStaticHost && !(target instanceof HTMLElement && target.matches('button, summary'))) {
     event.preventDefault();
     engine?.releasePointer();
     chat.open = true;
@@ -439,4 +444,10 @@ window.setInterval(() => {
   updateFlightHelp();
 }, 180);
 
-connect();
+if (isStaticHost) {
+  setConnection('standalone');
+  onlineCount.textContent = '1';
+  chat.hidden = true;
+} else {
+  connect();
+}
