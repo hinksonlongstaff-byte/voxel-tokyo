@@ -1,5 +1,8 @@
-import { BoxGeometry, Color, DynamicDrawUsage, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, Object3D } from 'three';
-import type { Material } from 'three';
+import {
+  AdditiveBlending, BoxGeometry, CanvasTexture, Color, DataTexture, DynamicDrawUsage, Group, InstancedMesh, LinearFilter,
+  Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, Object3D, PlaneGeometry,
+} from 'three';
+import type { Material, Texture } from 'three';
 import type { TimeOfDay, Weather } from '../shared/protocol.js';
 import {
   ALLEY, ASAKUSA, AVENUE, avenueSurfaceY, HANAMACHI, MATSURI, ONSEN, RIVER, SHIBUYA, SHRINE, TOWER,
@@ -70,6 +73,7 @@ const STEAM_COUNT = 54;
 const FESTIVAL_COUNT = 42;
 const PETAL_COUNT = 1100;
 const RAIN_COUNT = 1600;
+const TRAFFIC_LIGHT_LEVEL = { night: 1, dusk: 0.55, day: 0 } as const;
 const LANES: readonly Lane[] = TRAFFIC_APPROACHES.flatMap(({ axis, direction, stop, centers }) =>
   centers.map((center) => {
     const length = axis === 'x' ? WORLD_WIDTH : WORLD_DEPTH;
@@ -98,6 +102,53 @@ function modulo(value: number, divisor: number): number {
 
 function greenLight(axis: Lane['axis'], phase: number): boolean {
   return axis === 'x' ? phase < 9 : phase >= 16 && phase < 25;
+}
+
+function groundLightTexture(cone: boolean): Texture {
+  const size = 64;
+  const canvas = typeof document === 'undefined' ? null : document.createElement('canvas');
+  if (canvas) canvas.width = canvas.height = size;
+  const ctx = canvas?.getContext('2d');
+  const image = ctx?.createImageData(size, size);
+  const pixels = image?.data ?? new Uint8Array(size * size * 4);
+  for (let row = 0; row < size; row++) {
+    const t = 1 - row / (size - 1);
+    for (let col = 0; col < size; col++) {
+      const width = col / (size - 1) * 2 - 1;
+      let alpha = 0;
+      if (cone) {
+        const spread = 0.36 + t * 0.64;
+        const leftBeam = ((width + 0.32 * spread) / (0.64 * spread)) ** 2;
+        const rightBeam = ((width - 0.32 * spread) / (0.64 * spread)) ** 2;
+        const core = Math.max(Math.max(0, 1 - leftBeam), Math.max(0, 1 - rightBeam));
+        const fade = Math.min(1, t * 9) * (1 - t) ** 1.55;
+        alpha = 148 * core * core * fade;
+      } else {
+        // Tight twin rear-bumper crimson glow hugging the rear tires without detaching.
+        const spread = 0.62 + t * 0.38;
+        const leftTail = ((width + 0.36) / (0.52 * spread)) ** 2;
+        const rightTail = ((width - 0.36) / (0.52 * spread)) ** 2;
+        const glow = Math.max(Math.max(0, 1 - leftTail), Math.max(0, 1 - rightTail));
+        const fade = Math.min(1, t * 7) * (1 - t) ** 2.15;
+        alpha = 94 * glow * glow * fade;
+      }
+      const index = (row * size + col) * 4;
+      pixels[index] = pixels[index + 1] = pixels[index + 2] = 255;
+      pixels[index + 3] = Math.round(alpha);
+    }
+  }
+  if (canvas && ctx && image) {
+    ctx.putImageData(image, 0, 0);
+    const texture = new CanvasTexture(canvas);
+    texture.generateMipmaps = false;
+    texture.minFilter = LinearFilter;
+    return texture;
+  }
+  const texture = new DataTexture(new Uint8Array(pixels), size, size);
+  texture.flipY = true;
+  texture.minFilter = texture.magFilter = LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
 }
 
 function trainParts(service: TrainService, car: number): Part[] {
@@ -219,6 +270,10 @@ export class CityLife {
   private readonly glowParts: ModelPart[] = [];
   private readonly solid: InstancedMesh;
   private readonly glow: InstancedMesh;
+  private readonly headlights: InstancedMesh<PlaneGeometry, MeshBasicMaterial>;
+  private readonly taillights: InstancedMesh<PlaneGeometry, MeshBasicMaterial>;
+  private readonly groundLightTransform = new Object3D();
+  private groundLightLevel: number = TRAFFIC_LIGHT_LEVEL.night;
   private readonly hiddenMatrix = new Matrix4().makeTranslation(0, -WORLD_HEIGHT * 8, 0);
   private readonly instanceMatrix = new Matrix4();
   private readonly trains: readonly Train[];
@@ -326,7 +381,22 @@ export class CityLife {
     this.boats = [this.model(boatParts()), this.model(boatParts())];
     this.solid = this.createBatch(this.solidParts, new MeshLambertMaterial());
     this.glow = this.createBatch(this.glowParts, new MeshBasicMaterial());
-    this.root.add(this.solid, this.glow);
+    const groundPlane = new PlaneGeometry(1, 1).rotateX(-Math.PI / 2).rotateY(-Math.PI / 2);
+    const makeGroundLights = (cone: boolean, color: number): InstancedMesh<PlaneGeometry, MeshBasicMaterial> => {
+      const material = new MeshBasicMaterial({
+        map: groundLightTexture(cone), color, blending: AdditiveBlending, transparent: true, depthWrite: false,
+        toneMapped: false,
+      });
+      const mesh = new InstancedMesh(groundPlane, material, this.cars.length + this.trains.length);
+      mesh.instanceMatrix.setUsage(DynamicDrawUsage);
+      mesh.frustumCulled = false;
+      mesh.visible = false;
+      mesh.renderOrder = 2;
+      return mesh;
+    };
+    this.headlights = makeGroundLights(true, 0xffdaa8);
+    this.taillights = makeGroundLights(false, 0xe8242e);
+    this.root.add(this.solid, this.glow, this.headlights, this.taillights);
     this.beacon.position.set(TOWER.x + 0.5, TOWER.top + 1.12, TOWER.z + 0.5);
     this.root.add(this.beacon);
 
@@ -373,6 +443,7 @@ export class CityLife {
     this.beacon.scale.setScalar(0.40 + flash * 0.11);
     this.updateTrains();
     this.updateCars(dt, phase);
+    this.updateGroundLights(dt, weather, time);
     this.updatePedestrians(phase);
     this.updateBoats();
     for (const { axis, stop, amber, go } of this.signals) {
@@ -488,6 +559,55 @@ export class CityLife {
       const ramp = (avenueSurfaceY(x + 1, z) - floor) * (x - Math.floor(x));
       car.model.position.set(x, floor + 0.86 + ramp, z);
       car.model.visible = forward > -car.halfLength && forward < length + car.halfLength;
+    }
+  }
+
+  private updateGroundLights(dt: number, weather: Weather, time: TimeOfDay): void {
+    const target = TRAFFIC_LIGHT_LEVEL[time] * (weather === 'rain' ? 1.19 : 1);
+    this.groundLightLevel += (target - this.groundLightLevel) * (1 - Math.exp(-5 * dt));
+    const trainY = VIADUCT.railY + 1;
+    for (const [mesh, front, reach, alphaScale] of [
+      [this.headlights, true, 2.9, 0.90],
+      [this.taillights, false, 1.12, 0.52],
+    ] as const) {
+      mesh.material.opacity = this.groundLightLevel * alphaScale;
+      mesh.visible = this.groundLightLevel > 0.005;
+      if (!mesh.visible) continue;
+      const place = (index: number, model: Object3D, nose: number, width: number, train: boolean): void => {
+        if (!model.visible) {
+          mesh.setMatrixAt(index, this.hiddenMatrix);
+          return;
+        }
+        const transform = this.groundLightTransform;
+        const yaw = model.rotation.y + (front ? 0 : Math.PI);
+        const dx = Math.cos(yaw), dz = -Math.sin(yaw);
+        const anchor = front ? nose - 0.05 : Math.max(0.2, nose - 0.16);
+        const x = model.position.x + dx * anchor, z = model.position.z + dz * anchor;
+        const floor = train ? trainY : avenueSurfaceY(x, z) + 0.86;
+        // End the footprint at a road step or the world boundary so it cannot float over a lower deck.
+        let length: number = reach;
+        for (let d = 0; d <= reach + 0.2; d += 0.20) {
+          const bx = x + dx * Math.min(d, reach), bz = z + dz * Math.min(d, reach);
+          if (bx < 0 || bx >= WORLD_WIDTH || bz < 0 || bz >= WORLD_DEPTH
+            || (!train && avenueSurfaceY(bx, bz) + 0.86 !== floor)) {
+            length = Math.max(0, d - 0.20);
+            break;
+          }
+        }
+        if (length < 0.24) {
+          mesh.setMatrixAt(index, this.hiddenMatrix);
+          return;
+        }
+        transform.position.set(x + dx * length / 2, floor + 0.04, z + dz * length / 2);
+        transform.rotation.y = yaw;
+        transform.scale.set(length, 1, width);
+        transform.updateMatrix();
+        mesh.setMatrixAt(index, transform.matrix);
+      };
+      this.cars.forEach(({ model, halfLength }, index) => place(index, model, halfLength, front ? 2.15 : 1.38, false));
+      this.trains.forEach(({ cars }, index) => place(this.cars.length + index, cars[front ? 0 : TRAIN_CARS - 1],
+        3.38, front ? 2.6 : 2.1, true));
+      mesh.instanceMatrix.needsUpdate = true;
     }
   }
 

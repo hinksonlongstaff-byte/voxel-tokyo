@@ -11,6 +11,9 @@ export interface PostFxOptions {
   contrast: number;
   gradeTint: number;
   shadowTint: number;
+  sunScreenPos: THREE.Vector2;
+  shaftStrength: number;
+  shaftColor: number;
   time: number;
 }
 
@@ -74,6 +77,9 @@ const TiltShiftVerticalGradeShader = {
     uContrast: { value: 1.05 },
     uGradeTint: { value: new THREE.Color(0xfff4ff) },
     uShadowTint: { value: new THREE.Color(0x0b0e20) },
+    uSunScreenPos: { value: new THREE.Vector2(0.5, 0.5) },
+    uShaftStrength: { value: 0 },
+    uShaftColor: { value: new THREE.Color(0xffb375) },
     uTime: { value: 0.0 },
   },
   vertexShader: `
@@ -97,6 +103,9 @@ const TiltShiftVerticalGradeShader = {
     uniform float uContrast;
     uniform vec3 uGradeTint;
     uniform vec3 uShadowTint;
+    uniform vec2 uSunScreenPos;
+    uniform float uShaftStrength;
+    uniform vec3 uShaftColor;
     uniform float uTime;
     varying vec2 vUv;
 
@@ -135,6 +144,25 @@ const TiltShiftVerticalGradeShader = {
       rgb = (rgb - 0.5) * uContrast + 0.5;
       rgb = mix(rgb + uShadowTint * 0.08, rgb * uGradeTint, smoothstep(0.18, 0.85, luma));
 
+      if (uShaftStrength > 0.001) {
+        vec2 ray = uSunScreenPos - vUv;
+        vec2 aspect = vec2(uResolution.x / max(1.0, uResolution.y), 1.0);
+        float spread = 1.0 - smoothstep(0.10, 0.66, length(ray * aspect));
+        if (spread > 0.0) {
+          float light = 0.0;
+          for (int i = 1; i <= 8; i++) {
+            float t = float(i) / 8.0;
+            vec2 sampleUv = vUv + ray * (t * 0.92);
+            vec2 edge = smoothstep(vec2(0.0), vec2(0.04), min(sampleUv, 1.0 - sampleUv));
+            vec3 sampleColor = texture2D(tDiffuse, clamp(sampleUv, 0.001, 0.999)).rgb;
+            float brightness = dot(sampleColor, vec3(0.2126, 0.7152, 0.0722));
+            light += smoothstep(0.23, 0.76, brightness) * edge.x * edge.y;
+          }
+          float halo = exp(-12.0 * dot(ray * aspect, ray * aspect)) * smoothstep(0.12, 0.45, luma);
+          rgb += uShaftColor * (light * 0.125 + halo * 0.17) * spread * uShaftStrength;
+        }
+      }
+
       // Optical vignette + subtle grain
       float vig = 1.0 - smoothstep(0.26, 0.82, r2 * 1.55) * uVignette;
       rgb *= vig;
@@ -159,6 +187,7 @@ export function createPostFxPasses(): CityPostFx {
   const tiltShiftVGrade = new ShaderPass(TiltShiftVerticalGradeShader);
   const gradeColor = new THREE.Color();
   const shadowColor = new THREE.Color();
+  const shaftColor = new THREE.Color();
 
   return {
     tiltShiftH,
@@ -186,6 +215,11 @@ export function createPostFxPasses(): CityPostFx {
       }
       if (options.shadowTint !== undefined) {
         tiltShiftVGrade.uniforms.uShadowTint.value.lerp(shadowColor.setHex(options.shadowTint), 0.14);
+      }
+      if (options.sunScreenPos) tiltShiftVGrade.uniforms.uSunScreenPos.value.copy(options.sunScreenPos);
+      if (options.shaftStrength !== undefined) tiltShiftVGrade.uniforms.uShaftStrength.value = options.shaftStrength;
+      if (options.shaftColor !== undefined) {
+        tiltShiftVGrade.uniforms.uShaftColor.value.lerp(shaftColor.setHex(options.shaftColor), 0.14);
       }
       if (options.time !== undefined) tiltShiftVGrade.uniforms.uTime.value = options.time;
     },

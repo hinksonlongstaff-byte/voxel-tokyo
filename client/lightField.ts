@@ -1,12 +1,17 @@
 import * as THREE from 'three';
 import { Block, BLOCKS } from '../shared/blocks.js';
 import type { BlockId } from '../shared/blocks.js';
-import { isInsideWorld, readVoxel, WORLD_DEPTH, WORLD_HEIGHT, WORLD_WIDTH } from '../shared/tokyoWorld.js';
+import { AVENUE, isInsideWorld, readVoxel, WORLD_DEPTH, WORLD_HEIGHT, WORLD_WIDTH } from '../shared/tokyoWorld.js';
 
 const GRID_X = WORLD_WIDTH >> 1;
 const GRID_Y = WORLD_HEIGHT >> 1;
 const GRID_Z = WORLD_DEPTH >> 1;
 const CELL_COUNT = GRID_X * GRID_Y * GRID_Z;
+const BOUNCE_STEPS = [1, 1, 2, 1, 2] as const;
+const BOUNCE_REACH = BOUNCE_STEPS.reduce<number>((total, step) => total + step, 0);
+const EDIT_RADIUS = 2 * BOUNCE_REACH;
+
+type Bounds = readonly [x0: number, x1: number, y0: number, y1: number, z0: number, z1: number];
 
 function emissionOf(block: BlockId): readonly [number, number, number] | null {
   switch (block) {
@@ -33,17 +38,15 @@ export class VoxelLightField {
   readonly data = new Uint8Array(CELL_COUNT * 4);
   readonly texture: THREE.Data3DTexture;
   private readonly solidity = new Float32Array(CELL_COUNT);
-  private readonly redA = new Float32Array(CELL_COUNT);
-  private readonly greenA = new Float32Array(CELL_COUNT);
-  private readonly blueA = new Float32Array(CELL_COUNT);
-  private readonly redB = new Float32Array(CELL_COUNT);
-  private readonly greenB = new Float32Array(CELL_COUNT);
-  private readonly blueB = new Float32Array(CELL_COUNT);
+  private readonly emission = new Float32Array(CELL_COUNT * 3);
+  private readonly rgbA = new Float32Array(CELL_COUNT * 3);
+  private readonly rgbB = new Float32Array(CELL_COUNT * 3);
   private readonly skyA = new Float32Array(CELL_COUNT);
   private readonly skyB = new Float32Array(CELL_COUNT);
 
   constructor(world: Uint8Array) {
-    this.texture = new THREE.Data3DTexture(this.data, GRID_X, GRID_Y, GRID_Z);
+    // The packed array advances along X, then Z, then Y.
+    this.texture = new THREE.Data3DTexture(this.data, GRID_X, GRID_Z, GRID_Y);
     this.texture.format = THREE.RGBAFormat;
     this.texture.type = THREE.UnsignedByteType;
     this.texture.minFilter = THREE.LinearFilter;
@@ -56,27 +59,27 @@ export class VoxelLightField {
   }
 
   rebuild(world: Uint8Array): void {
-    this.computeBounds(world, 0, GRID_X - 1, 0, GRID_Y - 1, 0, GRID_Z - 1);
+    this.computeBounds(world, [0, GRID_X - 1, 0, GRID_Y - 1, 0, GRID_Z - 1], 0);
   }
 
   updateRegion(world: Uint8Array, wx: number, wy: number, wz: number): void {
     const gx = Math.floor(wx / 2);
     const gy = Math.floor(wy / 2);
     const gz = Math.floor(wz / 2);
-    this.computeBounds(
-      world,
-      Math.max(0, gx - 9), Math.min(GRID_X - 1, gx + 9),
-      Math.max(0, gy - 9), Math.min(GRID_Y - 1, gy + 9),
-      Math.max(0, gz - 9), Math.min(GRID_Z - 1, gz + 9),
-    );
+    // Recompute the affected cells with a halo wide enough to reproduce a full rebuild.
+    this.computeBounds(world, [
+      Math.max(0, gx - EDIT_RADIUS), Math.min(GRID_X - 1, gx + EDIT_RADIUS),
+      Math.max(0, gy - EDIT_RADIUS), Math.min(GRID_Y - 1, gy + EDIT_RADIUS),
+      Math.max(0, gz - EDIT_RADIUS), Math.min(GRID_Z - 1, gz + EDIT_RADIUS),
+    ], BOUNCE_REACH);
   }
 
   private computeBounds(
     world: Uint8Array,
-    x0: number, x1: number,
-    y0: number, y1: number,
-    z0: number, z1: number,
+    bounds: Bounds,
+    halo: number,
   ): void {
+    const [x0, x1, y0, y1, z0, z1] = bounds;
     // Seed cell solidity and colored emitters in the region
     for (let gy = y0; gy <= y1; gy++) {
       const wyBase = gy * 2;
@@ -97,6 +100,17 @@ export class VoxelLightField {
                 if (!isInsideWorld(wx, wy, wz)) continue;
                 const block = readVoxel(world, wx, wy, wz);
                 if (block === Block.Air) continue;
+                if (wy === 2 && block === Block.Concrete && readVoxel(world, wx, 1, wz) === Block.SidewalkTile) {
+                  const dx = wx === AVENUE.min - 1 ? 1 : wx === AVENUE.max + 1 ? -1 : 0;
+                  const dz = wz === AVENUE.min - 1 ? 1 : wz === AVENUE.max + 1 ? -1 : 0;
+                  if ((dx || dz) && readVoxel(world, wx, 3, wz) === Block.DarkSteel
+                    && readVoxel(world, wx + 2 * dx, 6, wz + 2 * dz) === Block.NeonGold) {
+                    // Downward spill under the existing sodium fixture, reinforced at the curb.
+                    sr += 0.44;
+                    sg += 0.25;
+                    sb += 0.075;
+                  }
+                }
                 const def = BLOCKS[block];
                 if (!def.transparent && !def.emissive && block !== Block.TrackRail) solidCount++;
                 const emit = emissionOf(block);
@@ -110,9 +124,11 @@ export class VoxelLightField {
           }
           const idx = cellIndex(gx, gy, gz);
           this.solidity[idx] = solidCount / 8;
-          this.redA[idx] = Math.min(2.6, sr * 0.38);
-          this.greenA[idx] = Math.min(2.6, sg * 0.38);
-          this.blueA[idx] = Math.min(2.6, sb * 0.38);
+          const scale = Math.min(0.44, 2.6 / Math.max(sr, sg, sb));
+          const rgb = idx * 3;
+          this.rgbA[rgb] = this.emission[rgb] = sr * scale;
+          this.rgbA[rgb + 1] = this.emission[rgb + 1] = sg * scale;
+          this.rgbA[rgb + 2] = this.emission[rgb + 2] = sb * scale;
         }
       }
     }
@@ -130,27 +146,41 @@ export class VoxelLightField {
       }
     }
 
-    // Smooth sky visibility slightly so alleys get soft ambient transition
-    this.diffuseScalarX(this.skyA, this.skyB, x0, x1, y0, y1, z0, z1, 0.28);
-    this.diffuseScalarZ(this.skyB, this.skyA, x0, x1, y0, y1, z0, z1, 0.28);
+    // Smooth and repack entire columns so a roof edit updates the street below it.
+    this.diffuseScalarX(this.skyA, this.skyB, x0, x1, 0, GRID_Y - 1, z0, z1, 0.28);
+    this.diffuseScalarZ(this.skyB, this.skyA, x0, x1, 0, GRID_Y - 1, z0, z1, 0.28);
 
-    // 4 separable 3D RGB bounce passes (X -> Z -> Y -> X -> Z)
-    this.diffuseRgbPass(x0, x1, y0, y1, z0, z1);
-    this.diffuseRgbPass(x0, x1, y0, y1, z0, z1);
+    let rgb = this.rgbA;
+    let scratch = this.rgbB;
+    for (const step of BOUNCE_STEPS) {
+      this.diffuseRgbPass(rgb, scratch, bounds, step);
+      [rgb, scratch] = [scratch, rgb];
+    }
 
-    // Pack RGBA8 into Data3DTexture
-    for (let gy = y0; gy <= y1; gy++) {
-      for (let gz = z0; gz <= z1; gz++) {
-        for (let gx = x0; gx <= x1; gx++) {
+    const packX0 = x0 === 0 ? x0 : x0 + halo;
+    const packX1 = x1 === GRID_X - 1 ? x1 : x1 - halo;
+    const packY0 = y0 === 0 ? y0 : y0 + halo;
+    const packY1 = y1 === GRID_Y - 1 ? y1 : y1 - halo;
+    const packZ0 = z0 === 0 ? z0 : z0 + halo;
+    const packZ1 = z1 === GRID_Z - 1 ? z1 : z1 - halo;
+    for (let gy = 0; gy < GRID_Y; gy++) {
+      const packRgb = gy >= packY0 && gy <= packY1;
+      for (let gz = packZ0; gz <= packZ1; gz++) {
+        for (let gx = packX0; gx <= packX1; gx++) {
           const idx = cellIndex(gx, gy, gz);
           const p = idx * 4;
-          const r = this.redA[idx];
-          const g = this.greenA[idx];
-          const b = this.blueA[idx];
-          // Soft Reinhard-like compression so HDR emitters keep color without clipping hard
-          this.data[p] = Math.min(255, Math.round(255 * (r / (1 + r * 0.42))));
-          this.data[p + 1] = Math.min(255, Math.round(255 * (g / (1 + g * 0.42))));
-          this.data[p + 2] = Math.min(255, Math.round(255 * (b / (1 + b * 0.42))));
+          if (packRgb) {
+            const r = rgb[idx * 3];
+            const g = rgb[idx * 3 + 1];
+            const b = rgb[idx * 3 + 2];
+            // Compress the peak channel and scale all three equally to preserve hue.
+            const maxC = Math.max(r, g, b);
+            const scale = 1 / (1 + maxC * 0.44);
+            const byteScale = 255 * Math.min(scale, 1 / maxC);
+            this.data[p] = Math.round(r * byteScale);
+            this.data[p + 1] = Math.round(g * byteScale);
+            this.data[p + 2] = Math.round(b * byteScale);
+          }
           this.data[p + 3] = Math.min(255, Math.round(255 * this.skyA[idx]));
         }
       }
@@ -168,8 +198,8 @@ export class VoxelLightField {
       for (let gz = z0; gz <= z1; gz++) {
         for (let gx = x0; gx <= x1; gx++) {
           const idx = cellIndex(gx, gy, gz);
-          const left = gx > 0 ? src[idx - 1] : src[idx];
-          const right = gx < GRID_X - 1 ? src[idx + 1] : src[idx];
+          const left = gx > x0 ? src[idx - 1] : src[idx];
+          const right = gx < x1 ? src[idx + 1] : src[idx];
           dst[idx] = src[idx] * keep + (left + right) * share;
         }
       }
@@ -187,74 +217,50 @@ export class VoxelLightField {
       for (let gz = z0; gz <= z1; gz++) {
         for (let gx = x0; gx <= x1; gx++) {
           const idx = cellIndex(gx, gy, gz);
-          const prev = gz > 0 ? src[idx - stride] : src[idx];
-          const next = gz < GRID_Z - 1 ? src[idx + stride] : src[idx];
+          const prev = gz > z0 ? src[idx - stride] : src[idx];
+          const next = gz < z1 ? src[idx + stride] : src[idx];
           dst[idx] = src[idx] * keep + (prev + next) * share;
         }
       }
     }
   }
 
-  private diffuseRgbPass(x0: number, x1: number, y0: number, y1: number, z0: number, z1: number): void {
-    const strideZ = GRID_X;
-    const strideY = GRID_X * GRID_Z;
+  private diffuseRgbPass(src: Float32Array, dst: Float32Array, bounds: Bounds, step: number): void {
+    this.diffuseRgbAxis(src, dst, bounds, step, 'x');
+    this.diffuseRgbAxis(dst, src, bounds, step, 'z');
+    this.diffuseRgbAxis(src, dst, bounds, step, 'y');
+  }
 
-    // X diffusion
-    for (let gy = y0; gy <= y1; gy++) {
-      for (let gz = z0; gz <= z1; gz++) {
-        for (let gx = x0; gx <= x1; gx++) {
-          const idx = cellIndex(gx, gy, gz);
-          const atten = 1 - this.solidity[idx] * 0.58;
-          const prev = gx > 0 ? idx - 1 : idx;
-          const next = gx < GRID_X - 1 ? idx + 1 : idx;
-          const keep = 0.54;
-          const spread = 0.27 * atten;
-          this.redB[idx] = Math.max(this.redA[idx] * keep + (this.redA[prev] + this.redA[next]) * spread, this.redA[idx] * 0.78);
-          this.greenB[idx] = Math.max(this.greenA[idx] * keep + (this.greenA[prev] + this.greenA[next]) * spread, this.greenA[idx] * 0.78);
-          this.blueB[idx] = Math.max(this.blueA[idx] * keep + (this.blueA[prev] + this.blueA[next]) * spread, this.blueA[idx] * 0.78);
-        }
-      }
-    }
-
-    // Z diffusion (B -> A)
-    for (let gy = y0; gy <= y1; gy++) {
-      for (let gz = z0; gz <= z1; gz++) {
-        for (let gx = x0; gx <= x1; gx++) {
-          const idx = cellIndex(gx, gy, gz);
-          const atten = 1 - this.solidity[idx] * 0.58;
-          const prev = gz > 0 ? idx - strideZ : idx;
-          const next = gz < GRID_Z - 1 ? idx + strideZ : idx;
-          const spread = 0.27 * atten;
-          this.redA[idx] = this.redB[idx] * 0.54 + (this.redB[prev] + this.redB[next]) * spread;
-          this.greenA[idx] = this.greenB[idx] * 0.54 + (this.greenB[prev] + this.greenB[next]) * spread;
-          this.blueA[idx] = this.blueB[idx] * 0.54 + (this.blueB[prev] + this.blueB[next]) * spread;
-        }
-      }
-    }
-
-    // Y diffusion (A -> B) and copy back to A
-    for (let gy = y0; gy <= y1; gy++) {
-      for (let gz = z0; gz <= z1; gz++) {
-        for (let gx = x0; gx <= x1; gx++) {
-          const idx = cellIndex(gx, gy, gz);
-          const atten = 1 - this.solidity[idx] * 0.62;
-          const down = gy > 0 ? idx - strideY : idx;
-          const up = gy < GRID_Y - 1 ? idx + strideY : idx;
-          const spread = 0.26 * atten;
-          this.redB[idx] = this.redA[idx] * 0.56 + (this.redA[down] + this.redA[up]) * spread;
-          this.greenB[idx] = this.greenA[idx] * 0.56 + (this.greenA[down] + this.greenA[up]) * spread;
-          this.blueB[idx] = this.blueA[idx] * 0.56 + (this.blueA[down] + this.blueA[up]) * spread;
-        }
-      }
-    }
+  private diffuseRgbAxis(
+    src: Float32Array, dst: Float32Array,
+    [x0, x1, y0, y1, z0, z1]: Bounds, step: number, axis: 'x' | 'y' | 'z',
+  ): void {
+    const vertical = axis === 'y';
+    const stride = step * 3 * (axis === 'x' ? 1 : vertical ? GRID_X * GRID_Z : GRID_X);
+    const min = axis === 'x' ? x0 : vertical ? y0 : z0;
+    const max = axis === 'x' ? x1 : vertical ? y1 : z1;
+    const spread = vertical ? (step === 1 ? 0.22 : 0.17) : (step === 1 ? 0.32 : 0.36);
+    const keep = 0.99 - 2 * spread;
+    const occlusion = vertical ? 0.80 : 0.74;
+    const emission = this.emission;
 
     for (let gy = y0; gy <= y1; gy++) {
       for (let gz = z0; gz <= z1; gz++) {
         for (let gx = x0; gx <= x1; gx++) {
           const idx = cellIndex(gx, gy, gz);
-          this.redA[idx] = this.redB[idx];
-          this.greenA[idx] = this.greenB[idx];
-          this.blueA[idx] = this.blueB[idx];
+          const rgb = idx * 3;
+          const coordinate = axis === 'x' ? gx : vertical ? gy : gz;
+          const prev = coordinate - step >= min ? rgb - stride : rgb;
+          const next = coordinate + step <= max ? rgb + stride : rgb;
+          const share = spread * (1 - this.solidity[idx] * occlusion);
+          const r = src[rgb] * keep + (src[prev] + src[next]) * share;
+          const g = src[rgb + 1] * keep + (src[prev + 1] + src[next + 1]) * share;
+          const b = src[rgb + 2] * keep + (src[prev + 2] + src[next + 2]) * share;
+
+          // Refresh the emitters after a full bounce to sustain nearby colored light.
+          dst[rgb] = vertical ? Math.max(r, emission[rgb] * 0.62) : r;
+          dst[rgb + 1] = vertical ? Math.max(g, emission[rgb + 1] * 0.62) : g;
+          dst[rgb + 2] = vertical ? Math.max(b, emission[rgb + 2] * 0.62) : b;
         }
       }
     }
@@ -276,6 +282,13 @@ export interface CityShaderUniforms {
   uCityWeathering: { value: number };
 }
 
+const cityFieldSampling = `
+  uniform highp sampler3D uCityLightField;
+  vec3 cityFieldUVW(vec3 worldPos) {
+    return worldPos.xzy / vec3(${WORLD_WIDTH.toFixed(1)}, ${WORLD_DEPTH.toFixed(1)}, ${WORLD_HEIGHT.toFixed(1)});
+  }
+`;
+
 export function attachCityMaterialEnhancements(
   materials: { opaque: THREE.MeshStandardMaterial; transparent: THREE.MeshStandardMaterial },
   lightField: VoxelLightField,
@@ -283,7 +296,7 @@ export function attachCityMaterialEnhancements(
   const uniforms: CityShaderUniforms = {
     uCityLightField: { value: lightField.texture },
     uCityGiIntensity: { value: 1.3 },
-    uCitySkyOcc: { value: 0.45 },
+    uCitySkyOcc: { value: 0.66 },
     uCityWetness: { value: 0.0 },
     uCityTime: { value: 0.0 },
     uCitySkyTop: { value: new THREE.Color(0x090c1c) },
@@ -291,7 +304,7 @@ export function attachCityMaterialEnhancements(
     uCityWeathering: { value: 1.0 },
   };
 
-  materials.opaque.customProgramCacheKey = () => 'voxel-tokyo-opaque-v7b';
+  materials.opaque.customProgramCacheKey = () => 'voxel-tokyo-opaque-v9';
   materials.opaque.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
@@ -302,7 +315,7 @@ export function attachCityMaterialEnhancements(
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `
         #include <common>
-        uniform sampler3D uCityLightField;
+        ${cityFieldSampling}
         uniform float uCityGiIntensity;
         uniform float uCitySkyOcc;
         uniform float uCityWetness;
@@ -326,30 +339,40 @@ export function attachCityMaterialEnhancements(
           );
         }
         float cityPuddleMask(vec2 xz) {
-          float n = cityNoise(xz * 0.16 + 4.3) * 0.65 + cityNoise(xz * 0.44 - 1.7) * 0.35;
-          return smoothstep(0.40, 0.66, n);
+          float n = cityNoise(xz * 0.14 + 4.3) * 0.56 + cityNoise(xz * 0.37 - 1.7) * 0.30 + cityNoise(xz * 0.88 + 9.1) * 0.14;
+          return smoothstep(0.46, 0.69, n);
         }
         vec3 sampleCityRefl(vec3 worldPos) {
-          vec3 uvw = worldPos / vec3(${WORLD_WIDTH.toFixed(1)}, ${WORLD_HEIGHT.toFixed(1)}, ${WORLD_DEPTH.toFixed(1)});
-          if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) return vec3(0.0);
-          return texture(uCityLightField, clamp(uvw, 0.002, 0.998)).rgb;
+          vec3 uvw = cityFieldUVW(worldPos);
+          vec3 edge = smoothstep(vec3(0.0), vec3(0.02), min(uvw, 1.0 - uvw));
+          return texture(uCityLightField, uvw).rgb * (edge.x * edge.y * edge.z);
+        }
+        vec3 sampleCityReflTap(vec3 origin, vec3 ray, vec3 across, float distance, float jitter) {
+          vec3 center = origin + ray * (distance + jitter);
+          vec3 light = sampleCityRefl(center);
+          if (uCityWeathering < 0.5) return light;
+          // Stretch rain reflections softly down the view ray while keeping lateral spread crisp.
+          vec3 offset = ray * (0.65 + distance * 0.06) + across * (0.22 + distance * 0.018);
+          return light * 0.52 + (sampleCityRefl(center - offset) + sampleCityRefl(center + offset)) * 0.24;
         }
       `)
       .replace('#include <color_fragment>', `
         #include <color_fragment>
+        float verticalWall = 1.0 - abs(normalize(vCityNormal).y);
+        float groundContact = smoothstep(1.85, 2.03, vCityPos.y) * (1.0 - smoothstep(2.08, 2.65, vCityPos.y));
+        diffuseColor.rgb *= 1.0 - 0.15 * verticalWall * groundContact;
         if (uCityWeathering > 0.01) {
           float upward = smoothstep(0.55, 0.95, vCityNormal.y);
-          float verticalWall = 1.0 - abs(vCityNormal.y);
           float macroTex = cityNoise(vCityPos.xz * 0.24 + vCityPos.y * 0.09);
           float streak = cityNoise(vec2(vCityPos.x + vCityPos.z, vCityPos.y * 0.32) * 1.15);
           float groundGrime = verticalWall * (1.0 - smoothstep(1.8, 5.2, vCityPos.y)) * (0.10 + 0.08 * macroTex);
-          float wallWeather = verticalWall * (streak - 0.5) * 0.085;
-          float roofWear = upward * (macroTex - 0.5) * 0.11;
+          float wallWeather = verticalWall * (streak - 0.5) * 0.0425;
+          float roofWear = upward * (macroTex - 0.5) * 0.055;
           float shadeShift = 1.0 - groundGrime + wallWeather + roofWear;
           diffuseColor.rgb *= mix(1.0, shadeShift, uCityWeathering);
           if (uCityWetness > 0.01 && upward > 0.5) {
             float puddle = cityPuddleMask(vCityPos.xz);
-            diffuseColor.rgb *= mix(1.0, 0.62, uCityWetness * (0.40 + 0.60 * puddle));
+            diffuseColor.rgb *= mix(1.0, 0.48, uCityWetness * (0.35 + 0.65 * puddle));
           }
         }
       `)
@@ -358,32 +381,52 @@ export function attachCityMaterialEnhancements(
         float cityPuddle = 0.0;
         if (uCityWetness > 0.01 && vCityNormal.y > 0.72) {
           cityPuddle = cityPuddleMask(vCityPos.xz);
-          float wetRough = mix(0.26, 0.06, cityPuddle);
+          float wetRough = mix(0.38, 0.21, cityPuddle);
           roughnessFactor = mix(roughnessFactor, wetRough, uCityWetness);
         }
       `)
       .replace('#include <lights_fragment_end>', `
         #include <lights_fragment_end>
-        vec3 cityFieldCoord = clamp((vCityPos + vCityNormal * 0.48) / vec3(${WORLD_WIDTH.toFixed(1)}, ${WORLD_HEIGHT.toFixed(1)}, ${WORLD_DEPTH.toFixed(1)}), 0.002, 0.998);
+        vec3 cityFieldCoord = cityFieldUVW(vCityPos + vCityNormal * 0.68);
         vec4 cityLf = texture(uCityLightField, cityFieldCoord);
-        reflectedLight.indirectDiffuse *= mix(1.0, 0.42 + 0.58 * cityLf.a, uCitySkyOcc);
+        reflectedLight.indirectDiffuse *= mix(1.0, 0.28 + 0.72 * cityLf.a, uCitySkyOcc);
         float normalLift = 0.72 + 0.28 * max(0.0, vCityNormal.y);
         reflectedLight.indirectDiffuse += cityLf.rgb * diffuseColor.rgb * uCityGiIntensity * normalLift;
         if (uCityWetness > 0.01 && vCityNormal.y > 0.72) {
+          float wetStreetMask = uCityWetness * smoothstep(0.72, 0.92, vCityNormal.y);
+          // Tame harsh blue rimLight/envMap GGX mirror hotspots on wet flat asphalt so colorful neon pops cleanly.
+          reflectedLight.directSpecular *= mix(1.0, 0.30, wetStreetMask);
+          reflectedLight.indirectSpecular *= mix(1.0, 0.35, wetStreetMask);
           vec3 cityN = normalize(vCityNormal);
           vec3 cityV = normalize(cameraPosition - vCityPos);
           float fresnel = pow(1.0 - clamp(dot(cityN, cityV), 0.0, 1.0), 4.0);
           vec3 refl = reflect(-cityV, cityN);
-          refl.xz += vec2(sin(vCityPos.x * 4.5 + uCityTime * 6.5), cos(vCityPos.z * 4.5 - uCityTime * 5.8)) * (0.045 + 0.03 * cityPuddle);
-          refl.y = max(refl.y, 0.22);
+          float ripple = sin(dot(vCityPos.xz, vec2(0.58, 0.92)) - uCityTime * 2.1);
+          float crossRipple = sin(dot(vCityPos.xz, vec2(-0.96, 0.41)) + uCityTime * 1.6);
+          float microDrop = cityNoise(vCityPos.xz * 2.1 + vec2(uCityTime * 0.9, -uCityTime * 0.7)) - 0.5;
+          refl.xz += (vec2(ripple, crossRipple) + vec2(microDrop, -microDrop) * 1.4) * mix(0.036, 0.014, cityPuddle);
+          refl.y = max(refl.y, 0.17);
           refl = normalize(refl);
-          vec3 reflNeon = sampleCityRefl(vCityPos + refl * 6.0) * 0.50
-            + sampleCityRefl(vCityPos + refl * 14.0) * 0.35
-            + sampleCityRefl(vCityPos + refl * 24.0) * 0.25;
-          vec3 skyRefl = mix(uCitySkyHorizon, uCitySkyTop, 0.30 + 0.40 * fresnel);
-          float sheen = uCityWetness * (0.35 + 0.65 * cityPuddle);
-          float neonReflScale = clamp(uCityGiIntensity, 0.15, 1.5);
-          reflectedLight.indirectSpecular += (skyRefl * (0.28 + 0.52 * fresnel) + reflNeon * neonReflScale * (0.85 + 1.45 * cityPuddle)) * sheen;
+          vec3 reflNeon = vec3(0.0);
+          float street = 1.0 - smoothstep(4.0, 12.0, vCityPos.y);
+          if (street > 0.0) {
+            vec3 across = vec3(-refl.z, 0.0, refl.x);
+            vec3 origin = vCityPos + cityN * 0.3;
+            reflNeon = sampleCityReflTap(origin, refl, across, 5.5, ripple * 0.35) * 0.46
+              + sampleCityReflTap(origin, refl, across, 13.0, crossRipple * 0.55) * 0.34
+              + sampleCityReflTap(origin, refl, across, 23.0, ripple * 0.72) * 0.20;
+          }
+          vec3 skyRefl = mix(uCitySkyHorizon, uCitySkyTop, 0.42 + 0.44 * fresnel);
+          // Physical Fresnel keeps top-down puddles deep wet charcoal while glazing reflections at low angles.
+          float glance = 0.24 + 0.76 * fresnel;
+          float sheen = uCityWetness * mix(0.22, 0.86, cityPuddle) * glance;
+          float neonReflScale = street * uCityGiIntensity * mix(0.32, 1.35, cityPuddle);
+          // Emphasize colorful neon chroma and soft-compress below bloom threshold so puddles never turn milky.
+          float neonLuma = dot(reflNeon, vec3(0.299, 0.587, 0.114));
+          vec3 chromaNeon = mix(vec3(neonLuma), reflNeon, 1.28);
+          vec3 rawSpec = skyRefl * (0.08 + 0.26 * fresnel) + max(chromaNeon, vec3(0.0)) * neonReflScale;
+          vec3 boundedSpec = rawSpec / (vec3(1.0) + rawSpec * 1.15);
+          reflectedLight.indirectSpecular += boundedSpec * sheen;
         }
       `);
   };
@@ -399,7 +442,7 @@ export function attachCityMaterialEnhancements(
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `
         #include <common>
-        uniform sampler3D uCityLightField;
+        ${cityFieldSampling}
         uniform float uCityGiIntensity;
         uniform float uCityTime;
         uniform vec3 uCitySkyTop;
@@ -409,7 +452,7 @@ export function attachCityMaterialEnhancements(
       `)
       .replace('#include <lights_fragment_end>', `
         #include <lights_fragment_end>
-        vec3 waterFieldCoord = clamp((vCityPos + vec3(0.0, 0.6, 0.0)) / vec3(${WORLD_WIDTH.toFixed(1)}, ${WORLD_HEIGHT.toFixed(1)}, ${WORLD_DEPTH.toFixed(1)}), 0.002, 0.998);
+        vec3 waterFieldCoord = cityFieldUVW(vCityPos + vec3(0.0, 0.6, 0.0));
         vec4 waterLf = texture(uCityLightField, waterFieldCoord);
         if (vCityNormal.y > 0.78) {
           vec3 vDir = normalize(cameraPosition - vCityPos);

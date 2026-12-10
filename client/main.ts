@@ -27,6 +27,7 @@ const loadingFill = element('loading-fill');
 const telemetryToggle = element<HTMLButtonElement>('telemetry-toggle');
 const telemetryDrawer = element('telemetry-drawer');
 const qualityToggle = element<HTMLButtonElement>('quality-toggle');
+const qualityLabel = element('quality-label');
 const rleRatio = element('rle-ratio');
 const rleSize = element('rle-size');
 const hotbar = element('hotbar');
@@ -333,8 +334,8 @@ for (const button of weatherButtons) {
   });
 }
 for (const button of modeButtons) {
-  button.addEventListener('click', () => {
-    button.blur();
+  button.addEventListener('click', (event) => {
+    if (event.detail > 0) button.blur();
     setMode(button.dataset.camera === 'explore' ? 'explore' : 'orbit');
   });
 }
@@ -381,8 +382,10 @@ qualityToggle.addEventListener('click', (event) => {
   currentQuality = currentQuality === 'high' ? 'low' : 'high';
   engine?.setQuality(currentQuality);
   hud.dataset.quality = currentQuality;
-  qualityToggle.textContent = currentQuality === 'high' ? '电影' : '流畅';
-  qualityToggle.setAttribute('aria-pressed', String(currentQuality === 'high'));
+  const cinematic = currentQuality === 'high';
+  qualityLabel.textContent = cinematic ? '电影' : '流畅';
+  qualityToggle.title = cinematic ? '电影 · 切换到流畅' : '流畅 · 切换到电影';
+  qualityToggle.setAttribute('aria-pressed', String(cinematic));
 });
 
 window.addEventListener('keydown', (event) => {
